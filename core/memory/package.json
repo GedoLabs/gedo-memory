@@ -1,0 +1,44 @@
+{
+  "name": "@gedo/memory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Gedo Memory engine: write, tier, recall, govern, profile, import and export personal memory; embeddable or run as the gedo-memory service.",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    "./contract": "./contract/index.mjs",
+    "./contract/fake": "./contract/fake.mjs",
+    "./manifest": "./manifest.mjs",
+    "./host": "./host/ports.mjs",
+    "./host/fake": "./host/fake-ports.mjs"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "gedo": {
+    "module": "memory",
+    "layer": 2,
+    "contract": 1
+  },
+  "scripts": {
+    "test": "vitest run",
+    "openapi": "node scripts/openapi.mjs",
+    "openapi:check": "node scripts/openapi.mjs --check",
+    "test:docker": "GEDO_MEMORY_DOCKER_E2E=1 vitest run test/service-v1.test.mjs",
+    "serve": "node scripts/serve.mjs"
+  },
+  "dependencies": {
+    "@mozilla/readability": "0.6.0",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "js-yaml": "4.3.1",
+    "jszip": "3.10.1",
+    "linkedom": "0.18.12",
+    "mammoth": "1.12.0",
+    "pdf-parse": "1.1.1",
+    "undici": "8.5.0"
+  },
+  "devDependencies": {
+    "vitest": "1.6.1"
+  }
+}

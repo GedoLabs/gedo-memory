@@ -1,0 +1,17 @@
+{
+ "$comment": "记忆的金样归一规则（合并 core/testkit/golden/normalize.mjs 的缺省规则）。每台服务器各发各的随机值：PAT 明文前缀、外部会话的内部 id（按人与连接算出来的）按键名抹掉；JWT、PAT，以及「前缀_uuid」形状的 id（col_ / src_ / kc_ / kn_ …，缺省规则只认几个固定前缀）按值抹掉；纯日期串（YYYY-MM-DD，「今天」随录制那天变）同样按值抹掉；八维快照的 ISO 周（YYYY-Www）与回填批次号（backfill_<时间戳>）同样按值抹掉。",
+ "ignoreKeys": [
+  "token_prefix",
+  "conversation_id"
+ ],
+ "ignorePaths": [],
+ "maskPatterns": [
+  "^eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+$",
+  "^gedo_pat_[A-Za-z0-9_-]+$",
+  "^[a-z]{2,8}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+  "^ext_[0-9a-f]{16,}$",
+  "^\\d{4}-\\d{2}-\\d{2}$",
+  "^\\d{4}-W\\d{2}$",
+  "^backfill_[0-9a-z]+$"
+ ]
+}

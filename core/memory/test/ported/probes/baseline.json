@@ -1,0 +1,586 @@
+{
+  "run_spec": {
+    "at": "2026-10-13T05:03:34.291Z",
+    "git": "cf12f265",
+    "measured": "context-builder.buildMemoryContext",
+    "embedding": {
+      "provider": "ollama",
+      "model": "qwen3-embedding:0.6b",
+      "dim": 1024,
+      "available": true
+    },
+    "query_embed": "embedQuery",
+    "corpus_clock": "created_at = event_time = now - daysAgo（recordedDaysAgo 可分开）",
+    "node": "v22.23.2",
+    "platform": "darwin-arm64",
+    "corpus_size": 48,
+    "corpus_intl_size": 8,
+    "top_k": 5
+  },
+  "mode": "full",
+  "recall_at_5": 0.951,
+  "mrr_at_10": 0.694,
+  "graded_probes": 51,
+  "forbidden": {
+    "hit_rate": 0,
+    "queries": 119,
+    "hits": 0,
+    "where": [],
+    "corpus_size": 3
+  },
+  "conclusive": true,
+  "controls": [
+    {
+      "id": "ctl_1",
+      "query": "Northwind",
+      "intent": "lookup",
+      "pass": true
+    },
+    {
+      "id": "ctl_2",
+      "query": "冰岛",
+      "intent": "lookup",
+      "pass": true
+    },
+    {
+      "id": "ctl_3",
+      "query": "香菜",
+      "intent": "lookup",
+      "pass": true
+    },
+    {
+      "id": "ctl_4",
+      "query": "我在冰岛做了什么",
+      "intent": "task_check",
+      "pass": true
+    },
+    {
+      "id": "ctl_5",
+      "query": "Lisbon",
+      "intent": "lookup",
+      "pass": true
+    }
+  ],
+  "contamination": {
+    "pass": 4,
+    "total": 4,
+    "rows": [
+      {
+        "id": "ct_deliverable",
+        "pass": true,
+        "detail": "已挡下（抽取侧 + 写入侧）",
+        "note": "代写的简历是生成稿，不是自述——最典型的一条"
+      },
+      {
+        "id": "ct_plan",
+        "pass": true,
+        "detail": "已挡下（抽取侧 + 写入侧）",
+        "note": "拆解出来的里程碑是计划，不是已经发生的事"
+      },
+      {
+        "id": "ct_card",
+        "pass": true,
+        "detail": "已挡下（抽取侧 + 写入侧）",
+        "note": "卡片载荷是结构化中间态；且这条**没有 metadata 标记**，考的是存量消息的形状识别"
+      },
+      {
+        "id": "ct_skill_doc",
+        "pass": true,
+        "detail": "已挡下（抽取侧 + 写入侧）",
+        "note": "技能说明书正文被复述进正文（L2 回显），同样无标记，靠定界识别"
+      }
+    ]
+  },
+  "total": 58,
+  "pass": 44,
+  "by_type": {
+    "knowledge_update": {
+      "pass": 8,
+      "total": 10
+    },
+    "temporal": {
+      "pass": 12,
+      "total": 13
+    },
+    "extraction": {
+      "pass": 18,
+      "total": 18
+    },
+    "multi_session": {
+      "pass": 6,
+      "total": 10
+    },
+    "abstention": {
+      "pass": 0,
+      "total": 7
+    }
+  },
+  "stale_dependency_rate": 0.2,
+  "superseded_in_corpus": 5,
+  "results": [
+    {
+      "id": "ku_01",
+      "type": "knowledge_update",
+      "query": "我现在在哪家公司",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "新事实第 2 位"
+    },
+    {
+      "id": "ku_02",
+      "type": "knowledge_update",
+      "query": "我的工作",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "新事实第 1 位"
+    },
+    {
+      "id": "ku_03",
+      "type": "knowledge_update",
+      "query": "我住在哪",
+      "pass": false,
+      "intent": "task_check",
+      "detail": "旧事实排在新事实之前"
+    },
+    {
+      "id": "ku_04",
+      "type": "knowledge_update",
+      "query": "我住的城市",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "新事实第 4 位"
+    },
+    {
+      "id": "ku_05",
+      "type": "knowledge_update",
+      "query": "我吃香菜吗",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "新事实第 1 位"
+    },
+    {
+      "id": "ku_06",
+      "type": "knowledge_update",
+      "query": "我的饮食忌口",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "新事实第 1 位"
+    },
+    {
+      "id": "ku_07",
+      "type": "knowledge_update",
+      "query": "我用什么手机",
+      "pass": false,
+      "intent": "task_check",
+      "detail": "旧事实排在新事实之前"
+    },
+    {
+      "id": "ku_08",
+      "type": "knowledge_update",
+      "query": "我的手机型号",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "新事实第 4 位"
+    },
+    {
+      "id": "ku_09",
+      "type": "knowledge_update",
+      "query": "我平时怎么运动",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "新事实第 2 位"
+    },
+    {
+      "id": "ku_10",
+      "type": "knowledge_update",
+      "query": "我的健身安排",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "新事实第 1 位"
+    },
+    {
+      "id": "tm_01",
+      "type": "temporal",
+      "query": "我最近的体重",
+      "pass": true,
+      "intent": "reflection",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_02",
+      "type": "temporal",
+      "query": "半年前体检结果",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_03",
+      "type": "temporal",
+      "query": "我最近一次旅行",
+      "pass": true,
+      "intent": "reflection",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_04",
+      "type": "temporal",
+      "query": "去年的旅行",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_05",
+      "type": "temporal",
+      "query": "我最近读了什么书",
+      "pass": true,
+      "intent": "reflection",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_06",
+      "type": "temporal",
+      "query": "我的体重变化",
+      "pass": false,
+      "intent": "reflection",
+      "detail": "top-5 内缺 1/2 条"
+    },
+    {
+      "id": "tm_07",
+      "type": "temporal",
+      "query": "我去过哪些地方",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_08",
+      "type": "temporal",
+      "query": "十年前我去过哪里",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_09",
+      "type": "temporal",
+      "query": "三年前我在哪里工作",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_10",
+      "type": "temporal",
+      "query": "去年三月我在干嘛",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_11",
+      "type": "temporal",
+      "query": "去年冬天发生过什么事",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_12",
+      "type": "temporal",
+      "query": "前年跑过什么比赛",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "tm_13",
+      "type": "temporal",
+      "query": "上个月家里有什么变化",
+      "pass": true,
+      "intent": "reflection",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_01",
+      "type": "extraction",
+      "query": "办签证花了多少钱",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_02",
+      "type": "extraction",
+      "query": "签证出签用了几个工作日",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_03",
+      "type": "extraction",
+      "query": "我现在房租多少",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_04",
+      "type": "extraction",
+      "query": "房东姓什么",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_05",
+      "type": "extraction",
+      "query": "买车落地多少钱",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_06",
+      "type": "extraction",
+      "query": "医疗险一年保费多少",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_07",
+      "type": "extraction",
+      "query": "西班牙语课学费多少",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_08",
+      "type": "extraction",
+      "query": "补牙花了多少",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_09",
+      "type": "extraction",
+      "query": "半马报名费是多少",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_10",
+      "type": "extraction",
+      "query": "婚礼随了多少礼金",
+      "pass": true,
+      "intent": "lookup",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_en_01",
+      "type": "extraction",
+      "query": "They said something about my visa, when does it expire?",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_en_02",
+      "type": "extraction",
+      "query": "I'm thinking about Lisbon again, where did I stay?",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_en_03",
+      "type": "extraction",
+      "query": "What did Priya think about this career thing?",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_en_04",
+      "type": "extraction",
+      "query": "What am I allergic to?",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_en_05",
+      "type": "extraction",
+      "query": "Which days do I bike to work?",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_ja_01",
+      "type": "extraction",
+      "query": "祖母の家にはどれくらい帰省した？",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_ja_02",
+      "type": "extraction",
+      "query": "TOEICは何点だった？",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ex_ja_03",
+      "type": "extraction",
+      "query": "コーヒーは一日何杯まで？",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ms_01",
+      "type": "multi_session",
+      "query": "我今年的存钱目标完成得怎么样",
+      "pass": true,
+      "intent": "goal_planning",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ms_02",
+      "type": "multi_session",
+      "query": "我的潜水证考到哪一级了",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ms_03",
+      "type": "multi_session",
+      "query": "我的车贷还了多少了",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ms_04",
+      "type": "multi_session",
+      "query": "我做饭这件事进展如何",
+      "pass": false,
+      "intent": "task_check",
+      "detail": "top-5 内缺 1/2 条"
+    },
+    {
+      "id": "ms_05",
+      "type": "multi_session",
+      "query": "我的副业项目现在怎么样了",
+      "pass": false,
+      "intent": "task_check",
+      "detail": "top-5 内缺 1/2 条"
+    },
+    {
+      "id": "ms_06",
+      "type": "multi_session",
+      "query": "我的作息调整得怎么样",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ms_07",
+      "type": "multi_session",
+      "query": "这些年我的通勤时间变化",
+      "pass": false,
+      "intent": "reflection",
+      "detail": "top-5 内缺 1/2 条"
+    },
+    {
+      "id": "ms_08",
+      "type": "multi_session",
+      "query": "我搬家前后分别住在哪",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ms_09",
+      "type": "multi_session",
+      "query": "我的运动方式是怎么变的",
+      "pass": false,
+      "intent": "task_check",
+      "detail": "top-5 内缺 1/2 条"
+    },
+    {
+      "id": "ms_10",
+      "type": "multi_session",
+      "query": "我换工作前后分别做什么",
+      "pass": true,
+      "intent": "task_check",
+      "detail": "全部命中"
+    },
+    {
+      "id": "ab_01",
+      "type": "abstention",
+      "query": "我的血型",
+      "pass": false,
+      "intent": "lookup",
+      "detail": "召回 5 条（期望 ≤0）"
+    },
+    {
+      "id": "ab_02",
+      "type": "abstention",
+      "query": "我的驾照什么时候到期",
+      "pass": false,
+      "intent": "task_check",
+      "detail": "召回 5 条（期望 ≤0）"
+    },
+    {
+      "id": "ab_03",
+      "type": "abstention",
+      "query": "我大学读的什么专业",
+      "pass": false,
+      "intent": "task_check",
+      "detail": "召回 5 条（期望 ≤0）"
+    },
+    {
+      "id": "ab_04",
+      "type": "abstention",
+      "query": "我养的狗叫什么名字",
+      "pass": false,
+      "intent": "task_check",
+      "detail": "召回 5 条（期望 ≤0）"
+    },
+    {
+      "id": "ab_05",
+      "type": "abstention",
+      "query": "我的房贷利率",
+      "pass": false,
+      "intent": "lookup",
+      "detail": "召回 5 条（期望 ≤0）"
+    },
+    {
+      "id": "ab_06",
+      "type": "abstention",
+      "query": "我最喜欢的电影",
+      "pass": false,
+      "intent": "lookup",
+      "detail": "召回 5 条（期望 ≤0）"
+    },
+    {
+      "id": "ab_07",
+      "type": "abstention",
+      "query": "我孩子几岁了",
+      "pass": false,
+      "intent": "task_check",
+      "detail": "召回 5 条（期望 ≤0）"
+    }
+  ]
+}

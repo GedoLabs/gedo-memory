@@ -1,0 +1,15 @@
+Gedo Memory
+Copyright (c) 2026 GEDO PTE. LTD.
+
+The memory engine (core/memory) and the kernel (core/kernel) are licensed
+under the GNU Affero General Public License, version 3 only. See LICENSE.
+They are also available under a commercial license from GEDO PTE. LTD.
+
+The Gedo Memory Pack specification (specs/gmp) is licensed under the
+Apache License, version 2.0. See specs/gmp/LICENSE.
+
+This product includes third-party software, installed from npm at build
+time and not distributed in this repository. Their names, versions and
+licenses are listed in THIRD_PARTY_NOTICES.md.
+
+"Gedo" and the Gedo logo are trademarks of GEDO PTE. LTD. See TRADEMARKS.md.

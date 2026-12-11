@@ -1,0 +1,43 @@
+{
+  "name": "@gedo/kernel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Gedo Memory kernel: identity, store, LLM routing, guarded egress, jobs and events for the memory engine.",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    ".": "./index.mjs",
+    "./contract": "./contract/modules.mjs",
+    "./contract/*": "./contract/*.mjs",
+    "./http": "./http/index.mjs",
+    "./identity": "./identity/index.mjs",
+    "./store": "./store/index.mjs",
+    "./llm": "./llm/index.mjs",
+    "./jobs": "./jobs/index.mjs",
+    "./events": "./events/index.mjs",
+    "./notify": "./notify/index.mjs",
+    "./comms": "./comms/index.mjs",
+    "./vault": "./contract/vault-port.mjs",
+    "./platform": "./platform/index.mjs",
+    "./db": "./db/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.128.0",
+    "ajv": "^8.20.0",
+    "ioredis": "^5.11.1",
+    "jose": "^6.2.3",
+    "jszip": "^3.10.1",
+    "node-cron": "^3.0.3",
+    "openai": "^6.22.0",
+    "pg": "^8.11.3",
+    "pg-boss": "^10.1.3",
+    "undici": "^8.5.0",
+    "web-push": "^3.6.7"
+  }
+}

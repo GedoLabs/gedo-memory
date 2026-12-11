@@ -1,0 +1,67 @@
+# gedo-memory 最小部署：一个容器 + 一个数据卷。
+#
+#   cd core/memory
+#   export GEDO_MEMORY_ADMIN_TOKEN="$(openssl rand -hex 24)"     # 管理口令（≥16 字符），建号 / 签令牌用
+#   export ANTHROPIC_API_KEY=…                                    # 可选：给一个模型钥匙就行，见下
+#   docker compose up -d --build
+#   curl -s localhost:8790/healthz
+#
+# 然后经管理口建号、签令牌（Authorization: Bearer $GEDO_MEMORY_ADMIN_TOKEN）：
+#   POST /admin/users { "email": "me@example.com" }                                   → { user: { id } }
+#   POST /admin/users/<id>/tokens { "kind": "session" }                                → 主人自己的令牌（/v1/me/*、/v1/memory/* 那些）
+#   POST /admin/users/<id>/tokens { "kind": "pat", "scopes": ["memory.read", "memory.ingest"] }   → 给外部 AI 的令牌（/v1/memory/recall、/v1/memory/sessions）
+# 明文令牌只在签发那一次回来；服务端只存哈希。
+#
+# 模型（都不配也能起：不建任何模型提供方、不出网，记忆退回规则版抽取与关键词检索）：
+#   · Anthropic：ANTHROPIC_API_KEY（抽取走 Claude 快模型车道，CLAUDE_FAST_LANE 缺省 on）
+#   · OpenAI 或任何 OpenAI 兼容端点：LLM_PROVIDER=openai OPENAI_API_KEY=… [OPENAI_BASE_URL=… OPENAI_MODEL=…]；
+#     抽取的便宜车道再给 CHEAP_MODEL（钥匙缺省复用 OPENAI_API_KEY）
+#   · 本机 Ollama（不花钱）：LLM_PROVIDER=openai OPENAI_API_KEY=ollama OPENAI_BASE_URL=http://host.docker.internal:11434/v1
+#     OPENAI_MODEL=qwen3:8b，另给 GEDO_LLM_BASE_URL=http://host.docker.internal:11434/v1 GEDO_LLM_MODEL=qwen3:8b（抽取的本地车道）
+# 向量（语义召回）：缺省找本机 Ollama 的 qwen3-embedding:0.6b（OLLAMA_BASE_URL）；找不到就只用关键词检索，不报错。
+#   不想装 Ollama 又想要向量：EMBEDDING_PROVIDER=openai EMBEDDING_API_KEY=…。
+#   想让 Ollama 也跑在容器里：docker compose --profile ollama up -d，并把 OLLAMA_BASE_URL 设成 http://ollama:11434。
+#
+# 零遥测：没有埋点、没有更新检查；除了你配的模型 / 向量端点，服务不主动连任何地址。
+name: gedo-memory
+
+services:
+  gedo-memory:
+    build:
+      context: ../..                    # 仓库根（镜像要 core/kernel、core/memory、specs/gmp 三处）
+      dockerfile: core/memory/Dockerfile
+    image: gedo-memory:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${GEDO_MEMORY_HOST_PORT:-8790}:8790"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Linux 上也能经它找到宿主机的 Ollama
+    environment:
+      GEDO_MEMORY_ADMIN_TOKEN: ${GEDO_MEMORY_ADMIN_TOKEN:?set GEDO_MEMORY_ADMIN_TOKEN (at least 16 chars)}
+      GEDO_MEMORY_JOBS: ${GEDO_MEMORY_JOBS:-on}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_FAST_LANE: ${CLAUDE_FAST_LANE:-on}
+      LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      CHEAP_MODEL: ${CHEAP_MODEL:-}
+      GEDO_LLM_BASE_URL: ${GEDO_LLM_BASE_URL:-}
+      GEDO_LLM_MODEL: ${GEDO_LLM_MODEL:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    volumes:
+      - gedo-memory-data:/data
+
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+
+volumes:
+  gedo-memory-data:
+  ollama-models:

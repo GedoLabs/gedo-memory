@@ -1,0 +1,423 @@
+# core/memory/openapi.yaml · 记忆（memory）的接口片段 —— 由 scripts/openapi.mjs 生成，别手改（改了 test/openapi-parity 会红）。
+# 路由清单的真相源是 routes.mjs；旧树总表里有的操作逐行照抄，没有的标 x-master-missing。合成总表时只取 paths 与 components。
+# 137 个操作：照抄 137，总表没写 0。
+openapi: 3.0.3
+info:
+  title: GEDO.AI Backend API · memory
+  version: 0.1.0
+  description: 'Gedo Memory: episodes, capture inbox, entities, sources and collections, knowledge, profile and engines, export / import, and the memory-as-a-service API.'
+paths:
+  /v1/memory/capture:
+    post:
+      tags: [Memory]
+      summary: Create a memory item
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryCaptureRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryItem'
+  /v1/memory/search:
+    get:
+      tags: [Memory]
+      summary: Search memory by query
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/MemoryItem' }
+  /v1/tree/snapshot:
+    get:
+      tags: [Tree]
+      summary: Get LifeTree snapshot for UI
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LifeTreeSnapshot'
+  /v1/ecs/record:
+    post:
+      tags: [ECS]
+      summary: Record ECS score (deprecated — ECS retired, INSIGHTS_REVAMP_PLAN Q1)
+      description: >-
+        One row per user per UTC day: the first call of the day creates it, later calls that day
+        update it (only the fields present in the body change). Only the four fields below are
+        stored. Any other key in the body is ignored without an error, including the row identity
+        (id, user_id, date, created_at), which the server sets.
+      deprecated: true
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                completion_rate: { type: number }
+                plan_stability: { type: number }
+                reflection_completed: { type: boolean }
+                total: { type: number }
+      responses:
+        '200': { description: OK }
+        '400': { description: 'bad_json (body is missing, unparsable, or not a JSON object)' }
+  /v1/ecs/history:
+    get:
+      tags: [ECS]
+      summary: Get ECS history (deprecated — kept for mobile runtimes 1.5.0 / 1.6.0)
+      deprecated: true
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: days, in: query, schema: { type: integer, default: 30 } }
+      responses:
+        '200': { description: OK }
+  /v1/memory/analyze:
+    post:
+      tags: [Memory]
+      summary: AI memory content analysis
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string }
+      responses:
+        '200': { description: OK }
+  /v1/me/reply-preferences:
+    get: { tags: [Settings], summary: Reply preferences accepted from other AI assistants (applied outside custom roles), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/me/reply-preferences/{id}:
+    delete: { tags: [Settings], summary: Remove one reply preference, security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/profile:
+    get: { tags: [Memory], summary: Get memory profile (L1 identity + L2 semantic), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    put: { tags: [Memory], summary: Update memory profile, security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '400': { description: Invalid patch } } }
+  /v1/memory/life-conflicts:
+    get: { tags: [Memory], summary: List life events that look like the same thing told with different years, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/life-conflicts/resolve:
+    post: { tags: [Memory], summary: Resolve a pair (keep a / keep b / both are different events), security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '400': { description: Invalid resolution }, '404': { description: Not found } } }
+  /v1/memory/backfill/event-times:
+    post: { tags: [Memory], summary: Fill missing event times from a single year in the original words (apply=false previews), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/backfill/event-kinds:
+    post: { tags: [Memory], summary: "Backfill the fine-grained kind (subkind) of existing life events by keywords; ones that cannot be told are left empty. Body { apply?: boolean } — false previews the count. Undo via /v1/memory/backfill/undo", security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '400': { description: bad_json } } }
+  /v1/memory/backfill/undo:
+    post: { tags: [Memory], summary: Undo one backfill run, security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '404': { description: Not found } } }
+  /v1/memory/dimensions/history:
+    get: { tags: [Memory], summary: Weekly snapshots of the eight-dimension assessment, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/rollups:
+    get: { tags: [Memory], summary: 'Monthly and yearly recaps of your memories that were written overnight and still hold: { months: { "YYYY-MM": { summary, count, generated_at } }, years: { "YYYY": { summary, generated_at } } }. A recap whose memories were since deleted, edited or excluded from AI is left out until it is rewritten. Never calls a model', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/periods:
+    get: { tags: [Memory], summary: 'List life periods (confirmed ones plus drafts derived from memories); also chapters: [{ name, from?, to? }] (your own names for the chapters of your life) once you have given them', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    post: { tags: [Memory], summary: Save a life period (or confirm a draft via from_draft), security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '400': { description: Invalid period } } }
+  /v1/memory/periods/{id}:
+    patch: { tags: [Memory], summary: Update a confirmed life period, security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '400': { description: Invalid period }, '404': { description: Not found } } }
+    delete: { tags: [Memory], summary: Delete a confirmed period or dismiss a draft (drv_ id), security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: Not found } } }
+  /v1/memory/decisions:
+    get: { tags: [Memory], summary: List your decisions (what you were choosing, what you chose, the alternatives, when; newest first), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    post: { tags: [Memory], summary: Add a decision yourself (source is always user), security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '400': { description: chosen_required } } }
+  /v1/memory/decisions/{id}:
+    patch: { tags: [Memory], summary: Update a decision, security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '400': { description: chosen_required }, '404': { description: Not found } } }
+    delete: { tags: [Memory], summary: Delete a decision, security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: Not found } } }
+  /v1/memory/asks/pending:
+    get: { tags: [Memory], summary: 'The guided question Gedo asked at the end of a reply in this conversation and that is still open (not replied to, not answered on the card, asked in the last 7 days); { ask: null } when there is none. Same shape as the ask in the companion brief (plus where talk and step when it was asked in a talk-about-me session). In the conversation of a talk-about-me session the response also carries talk: { n, max, done, items: [{ id, target, label, value }] } for the receipt. Drives the card under the reply When the last message answered the open question by typing and it was saved (in the last 30 minutes), also noted: { id, target, label, value }.', security: [{ bearerAuth: [] }], parameters: [{ name: conv, in: query, required: true, schema: { type: string } }, { name: lang, in: query, required: false, schema: { type: string } }], responses: { '200': { description: OK }, '400': { description: bad_conv } } }
+  /v1/memory/asks/{id}:
+    post: { tags: [Memory], summary: 'Answer one guided question (confirm the prefill — option picks one of several guesses —, answer with a value, say it is wrong, or skip); writes basics / periods / profile (and, for the questions about an empty stretch of years or how you met someone, an episode and the person card) and returns the next question for the same place. A question asked about one gap or one person carries it in the id (Q-P-03@2011-2013, Q-P-04@<card id>). Answers on the card under a reply send where chat and conv, so the question asked in that conversation is settled', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '400': { description: bad_action / bad_value / bad_option }, '404': { description: unknown_question }, '409': { description: memory_paused / nothing_to_confirm } } }
+  /v1/memory/guesses:
+    get: { tags: [Memory], summary: 'Your open guesses (birth year, hometown, current city, current stage, family) pieced together from what you have said; only for you to confirm, answered through POST /v1/memory/asks/{id}. enabled is false when guessing is turned off. With source, only the guesses that rest on that imported source (the import results page). A guess that used background knowledge (a school system, such as the age children start primary school there) carries background: region, key, n (which year of that stage, when you said so), grade, source, as_of, stale (true when that figure is past its recheck date), year; and basis: up to two lines in your language that say what you told Gedo and what is usual there, shown under the candidates', security: [{ bearerAuth: [] }], parameters: [{ name: lang, in: query, required: false, schema: { type: string } }, { name: source, in: query, required: false, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/working:
+    get: { tags: [Memory], summary: Get working memory (L3), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    put: { tags: [Memory], summary: Update working memory, security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '400': { description: Invalid patch } } }
+  /v1/memory/episodes:
+    get: { tags: [Memory], summary: List/search episodic memories (L4), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    post: { tags: [Memory], summary: Add an episodic memory, security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '402': { description: Quota exceeded } } }
+  /v1/memory/consolidate:
+    post: { tags: [Memory], summary: Trigger consolidation (session|nightly|weekly|quarterly), security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '402': { description: Quota exceeded } } }
+  /v1/memory/diagnostics:
+    get: { tags: [Memory], summary: Memory status panel (counts, forget list, last tidy-up, failed sources), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/reindex:
+    post: { tags: [Memory], summary: Reconcile this user's vectors (same reconciler as the nightly janitor), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/reorganize:
+    post: { tags: [Memory], summary: Full LLM reorganization with conflict triage, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/stats:
+    get: { tags: [Memory], summary: Memory system stats, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/overview:
+    get: { tags: [Memory], summary: "About-me first-screen aggregate (profile/working/stats/state/narrative/identity/dimensions/conflicts_count/inbox/sources_active/life_gap). life_gap { from, to } (present only when there is one): once familiarity (stats.core_slots.percent) reaches 85, the empty stretch of years worth filling first (two periods more than 3 years apart, almost no records in between; same pick as the talk question Q-P-03). Only with MEMORY_ASK_V2=on; absent while memory is paused", security: [{ bearerAuth: [] }], parameters: [{ name: window, in: query, required: false, schema: { type: integer, enum: [7, 30, 90], default: 30 }, description: Narrative window in days }], responses: { '200': { description: OK } } }
+  /v1/memory/state/current:
+    get: { tags: [Memory], summary: Current computed state (State Engine), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/identity:
+    get: { tags: [Memory], summary: Dynamic identity model (Identity Engine), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/identity/versions:
+    get: { tags: [Memory], summary: Identity version history, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/identity/recompute:
+    post: { tags: [Memory], summary: Recompute identity (optional LLM), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/narrative:
+    get: { tags: [Memory], summary: Growth narrative report, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/narrative/refresh:
+    post: { tags: [Memory], summary: Regenerate narrative report, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/cognition-tree:
+    get: { tags: [Memory], summary: Read knowledge tree (cached, rule-derived if absent), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    post: { tags: [Memory], summary: Rebuild knowledge tree (llm=1 for LLM pass), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/cognition-tree/nodes/{nodeId}:
+    patch: { tags: [Memory], summary: Write a personal note on a tree node, security: [{ bearerAuth: [] }], parameters: [{ name: nodeId, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: Not found } } }
+  /v1/memory/autobiography:
+    get: { tags: [Memory], summary: Read cached autobiography, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    post: { tags: [Memory], summary: Generate autobiography, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/dimensions:
+    get: { tags: [Memory], summary: Life-wheel 8-dimension assessment, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/dimensions/{dimension}/confirm:
+    post: { tags: [Memory], summary: "Confirm (or withdraw the confirmation of) the current level of one life dimension. Body { confirmed?: boolean }, default true. Returns the whole assessment", security: [{ bearerAuth: [] }], parameters: [{ name: dimension, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '400': { description: unknown_dimension }, '409': { description: not_scored } } }
+  /v1/memory/dimensions/recompute:
+    post: { tags: [Memory], summary: Recompute dimension assessment, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/context:
+    get: { tags: [Memory], summary: Memory context preview with intent classification, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/intent:
+    get: { tags: [Memory], summary: Intent classification preview, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/export/adapter:
+    get: { tags: [Memory], summary: "Render one portable adapter (chatgpt / claude / gemini / system) for pasting into another AI", security: [{ bearerAuth: [] }], parameters: [{ name: target, in: query, required: true, schema: { type: string, enum: [chatgpt, claude, gemini, system] } }], responses: { '200': { description: OK }, '400': { description: invalid_target } } }
+  /v1/memory/export.okf.zip:
+    get: { tags: [Memory], summary: 'Export memories as an Open Knowledge Format v0.2 bundle (NOWLEDGE R6-a): one Markdown file per memory with OKF frontmatter (sources with footnoted quotes, generated / verified actors, draft / stable / deprecated status) plus profile.md and index files. Memories marked "don''t bring this up" are left out unless include_excluded=1', security: [{ bearerAuth: [] }], parameters: [{ name: include_excluded, in: query, required: false, schema: { type: string, enum: ['0', '1'] } }], responses: { '200': { description: zip }, '500': { description: okf_export_failed } } }
+  /v1/memory/export.gmp:
+    get: { tags: [Memory], summary: Export GEDO Memory Pack (.gmp ZIP), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/import:
+    post: { tags: [Memory], summary: Import .gmp pack (raw octet-stream ≤200MB, one at a time per user, dryRun supported), security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '409': { description: Another import already running for this user }, '413': { description: Payload too large }, '422': { description: Zip guard tripped (entry count / unpacked size) } } }
+  /v1/memory/conflicts:
+    get: { tags: [Memory], summary: List pending profile conflicts, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/conflicts/resolve:
+    post: { tags: [Memory], summary: Auto-resolve all conflicts, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/conflicts/resolve-single:
+    post: { tags: [Memory], summary: Resolve one conflict manually, security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '404': { description: Conflict not found } } }
+  /v1/memory/goals:
+    post: { tags: [Memory], summary: Add a working-memory goal, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    put: { tags: [Memory], summary: Update a working-memory goal, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/consolidation-logs:
+    get: { tags: [Memory], summary: Consolidation logs, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/migrate:
+    post: { tags: [Memory], summary: Migrate legacy memoryItems into the four-layer system, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/me/entities:
+    get: { tags: [Entities], summary: List codex entity cards (people/things/places), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    post: { tags: [Entities], summary: Create an entity card, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/me/entities/{id}:
+    put: { tags: [Entities], summary: Update an entity card, security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+    delete: { tags: [Entities], summary: Delete an entity card, security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: Not found } } }
+  /v1/me/entities/{id}/merge:
+    post: { tags: [Entities], summary: Merge this card into target_id (relinks episodes), security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '400': { description: Invalid target } } }
+  /v1/me/entities/{id}/invite:
+    post: { tags: [Entities], summary: Mint a visitor invite token (person cards only), security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '400': { description: Person only } } }
+  /v1/me/entities/{id}/summary:
+    post: { tags: [Entities], summary: Regenerate the card AI summary, security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '503': { description: LLM unavailable } } }
+  /v1/me/entities/{id}/episodes:
+    get: { tags: [Entities], summary: Fragments referencing this card, security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/me/entities/{id}/usage:
+    get: { tags: [Entities], summary: 'Where this card came from and where it was used: { total, sources: { chat, photo, import, voice, manual, other }, used: [{ conversation_id, title, at }] } (latest 3 conversations whose assistant turns carried the card or its memories in metadata.memory_used)', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: not_found } } }
+  /v1/me/captures:
+    get: { tags: [Inbox], summary: List proactive capture candidates, security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/me/captures/{id}/decide:
+    post: { tags: [Inbox], summary: Approve/reject one capture (quota-gated on approve), security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '409': { description: Already decided } } }
+  /v1/me/captures/decide-batch:
+    post: { tags: [Inbox], summary: Batch approve/reject captures (partial-failure semantics), security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '400': { description: No decisions } } }
+  /v1/me/captures/{id}/undo:
+    post: { tags: [Inbox], summary: Undo a saved/confirmed capture, security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '409': { description: Not undoable } } }
+  /v1/me/captures/undo-batch:
+    post: { tags: [Inbox], summary: Batch undo by ids, turn_id (one review run) or source+time window, security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '400': { description: No selector } } }
+  /v1/memory/inbox:
+    get: { tags: [Inbox], summary: Unified inbox snapshot (captures + profile conflicts), security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/inbox/decide-batch:
+    post: { tags: [Inbox], summary: Batch decide unified inbox (capture ids or conflict_<id>), security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '400': { description: No decisions } } }
+  /v1/me/episodes:
+    get: { tags: [Memory], summary: 'Owner-visible episode list (control center). A memory with no year of its own ("in my second year of university") may carry event_time_inferred { value, end?, precision, approximate, basis[] }: the span worked out from your confirmed birth year or the year you said you started that stage, plus the local school system; computed on read, never written back; absent when guessing is off', security: [{ bearerAuth: [] }], parameters: [{ name: lang, in: query, required: false, schema: { type: string }, description: 'language of the basis line (zh / en / ja); defaults to your settings' }], responses: { '200': { description: OK } } }
+  /v1/me/procedures:
+    get: { tags: [Memory], summary: 'Procedures you accepted (O4): how you want certain things done, stored as procedural rules. Each item has id, title, rule_text, active, created_at and your own words (quotes)', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/me/procedures/{id}:
+    delete: { tags: [Memory], summary: 'Delete one procedure (O4)', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: not_found } } }
+  /v1/me/episodes/{id}/history:
+    get: { tags: [Memory], summary: 'History of one memory (O5): every version along the correction chain plus the change log — who created, flagged, superseded or deleted it, and when. Facts only; a deleted version keeps just a fingerprint prefix', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: not_found } } }
+  /v1/me/episodes/{id}/restore:
+    post: { tags: [Memory], summary: 'Restore a superseded version as the current one (NOWLEDGE R3-c): it becomes active again and the current head is superseded by it; 409 no_current when the current version is gone', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: not_found }, '409': { description: not_superseded / no_current } } }
+  /v1/me/episodes/{id}/confirm:
+    post: { tags: [Memory], summary: 'Accept an unconfirmed or rarely-used memory from the memory page filter (tiered storage, 2026-10): runs the same approve as the inbox (no second copy is written), authority becomes user_confirmed and a cold memory moves back to active; already-confirmed returns 200 with already: true', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: not_found }, '409': { description: confirm_failed } } }
+  /v1/me/gedo-changes:
+    get: { tags: [Memory], summary: 'What Gedo changed on its own in the last N days (NOWLEDGE R4): non-user memory changes from the change log plus profile rewrites from pre-write snapshots, each with an undo where one exists', security: [{ bearerAuth: [] }], parameters: [{ name: days, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 365 } }], responses: { '200': { description: OK } } }
+  /v1/me/profile/restore-field:
+    post: { tags: [Memory], summary: 'Restore one profile field to how it was before a rewrite (NOWLEDGE R4): body { at, field }; snapshots the current profile first so the restore can itself be restored', security: [{ bearerAuth: [] }], responses: { '200': { description: OK }, '404': { description: not_restorable } } }
+  /v1/me/forgotten:
+    get: { tags: [Memory], summary: "The forget list (B5) — fingerprints only; the text was never stored, so entries show when you pressed it and how often it caught something, not which memory it was", security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/me/forgotten/{fp}:
+    delete: { tags: [Memory], summary: "Stop forgetting one fingerprint — similar content becomes proposable again; the deleted memory itself does not come back", security: [{ bearerAuth: [] }], parameters: [{ name: fp, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '404': { description: Not on the list } } }
+  /v1/memory/sessions:
+    post: { tags: [Memory], summary: 'Write a batch of one conversation into the owner''s memory (memory-as-a-service §3). Up to 50 messages, 16,000 characters each, 200,000 per batch; role user / assistant / human (another person, with name). timestamp is epoch ms (or s, or ISO); missing ones follow the previous message. request_id is idempotent across restarts; messages with the same id (or same role, time and text) are stored once. How the batch is handled is the owner''s choice for this connection: candidates (default: memory candidates wait for their review; the text never enters their memory) or as_own (treated like their own Gedo chats). wait: extracted holds the response until processing is done (up to 25 minutes, then 202). PAT with memory.ingest only', security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [request_id, session_id, messages], properties: { request_id: { type: string, maxLength: 200 }, session_id: { type: string, maxLength: 200 }, title: { type: string, maxLength: 120 }, wait: { type: string, enum: [stored, extracted] }, counterpart: { type: object, properties: { name: { type: string } } }, messages: { type: array, maxItems: 50, items: { type: object, required: [role, content], properties: { id: { type: string }, role: { type: string, enum: [user, assistant, human] }, name: { type: string }, content: { type: string, maxLength: 16000 }, timestamp: { oneOf: [{ type: number }, { type: string }] } } } } } } } } }, responses: { '200': { description: '{ success, request_id, session_id, conversation_id, policy, stored: { messages, deduped }, extracted: queued | { user_turns, candidates, raw_entries, reviewed, notice? }, replayed? }' }, '202': { description: 'Same body with extracted: queued (wait: extracted ran past its limit)' }, '400': { description: 'pat_required / bad_json / invalid_input / invalid_role / too_many_messages / message_too_long / batch_too_large' }, '403': { description: forbidden_scope }, '409': { description: 'memory_paused / sessions_off' }, '429': { description: 'rate_limited / queue_full (Retry-After)' } } }
+    get: { tags: [Memory], summary: 'Conversations this connection wrote into the owner''s memory (metadata and counts only). PAT with memory.ingest only', security: [{ bearerAuth: [] }], parameters: [{ name: limit, in: query, schema: { type: integer, maximum: 200 } }], responses: { '200': { description: '{ items: [{ session_id, conversation_id, title, policy, created_at, last_event_at, messages, turns }] }' }, '400': { description: pat_required } } }
+  /v1/memory/sessions/{id}:
+    get: { tags: [Memory], summary: 'One conversation this connection wrote, by its own session_id (metadata and counts)', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: '{ session_id, conversation_id, title, policy, created_at, last_event_at, messages, turns }' }, '404': { description: not_found } } }
+  /v1/memory/sessions/{id}/messages:
+    get: { tags: [Memory], summary: 'Read back one conversation this connection wrote, by its own session_id (who wrote it can read it back). Turns pass this connection''s sharing scope (stricter than for memories: sensitive kinds, named people and out-of-scope turns are left out; a summary-only connection gets no turns) and the source ledger (turns behind a memory the owner forgot or hid from AI stay out); PII redacted per the token. Never Gedo''s own chats or another connection''s. PAT with memory.read only', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: '{ contract_version, session_id, title, turns: [{ at, user?, reply?, speaker? }], notice? }' }, '404': { description: not_found } } }
+  /v1/memory/recall:
+    post: { tags: [Memory], summary: 'Search the owner''s memory for this connection: the same implementation as MCP memory_search (sharing scope, redaction, audit). top_k 1–100 (default 10; more is a 400). include_sessions also merges verbatim turns from conversations this connection itself saved (as_own ones); never Gedo''s own chats or another connection''s. render answer adds a dated content line to every item. data items equal MCP items one for one. PAT with memory.read only', security: [{ bearerAuth: [] }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [query], properties: { query: { type: string }, top_k: { type: integer, minimum: 1, maximum: 100 }, include_sessions: { type: boolean }, session_ids: { type: array, items: { type: string } }, since: { type: string, format: date-time }, render: { type: string, enum: [gmp, answer] }, type: { type: string }, purpose: { type: string } } } } } }, responses: { '200': { description: '{ contract_version, schema, count, authority_order, data: [{ id, kind?, content?, content_raw?, created_at, score?, authority?, session_id?, cite }], sessions?, notice? }' }, '400': { description: 'pat_required / bad_json / query_required / invalid_input' }, '403': { description: forbidden_scope }, '429': { description: rate_limited } } }
+  /v1/memory/session-batches/{requestId}:
+    get: { tags: [Memory], summary: 'Processing state of one batch this connection sent', security: [{ bearerAuth: [] }], parameters: [{ name: requestId, in: path, required: true, schema: { type: string } }], responses: { '200': { description: '{ request_id, status: stored | processing | deferred | extracted | failed, policy, stored, extracted?, retry_at? }' }, '404': { description: not_found } } }
+  /v1/connections/ai/{key}/sessions:
+    get: { tags: [Connections], summary: 'Conversations one connected AI wrote into your memory', security: [{ bearerAuth: [] }], parameters: [{ name: key, in: path, required: true, schema: { type: string } }, { name: limit, in: query, schema: { type: integer } }], responses: { '200': { description: '{ items }' }, '400': { description: bad_source_key } } }
+  /v1/connections/ai/{key}/sessions/{conversationId}:
+    delete: { tags: [Connections], summary: 'Delete one conversation an AI wrote in: its text and the candidates still waiting for you go with it; memories you already have stay', security: [{ bearerAuth: [] }], parameters: [{ name: key, in: path, required: true, schema: { type: string } }, { name: conversationId, in: path, required: true, schema: { type: string } }], responses: { '200': { description: '{ ok, removed: { raw_entries, candidates } }' }, '404': { description: not_found } } }
+  /v1/me/collections:
+    get: { tags: [migrated], summary: 'GET /v1/me/collections（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    post: { tags: [migrated], summary: 'POST /v1/me/collections（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/me/collections/{id}:
+    patch: { tags: [migrated], summary: 'PATCH /v1/me/collections/{id}（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+    delete: { tags: [migrated], summary: 'DELETE /v1/me/collections/{id}（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/me/episodes/{id}:
+    patch: { tags: [migrated], summary: 'Update one memory. content_raw creates a new version (the old one is marked superseded; AI-hidden and persona_audience carry over); otherwise flags in place — ai_excluded, impact_score, confirmed, persona_audience (V5c: who the persona may tell; inherit = follow the dimension, never = never shared; health, finance and memories linked to other people only go out this way), entity_ids, dimensions, event_time, life_event', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], requestBody: { content: { application/json: { schema: { type: object, properties: { content_raw: { type: string }, ai_excluded: { type: boolean }, persona_audience: { type: string, enum: [inherit, everyone, acquaintance, intimate, never] } } } } } }, responses: { '200': { description: OK }, '400': { description: bad_persona_audience }, '404': { description: not_found } } }
+    delete: { tags: [migrated], summary: 'DELETE /v1/me/episodes/{id}（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/archive/search:
+    get: { tags: [migrated], summary: 'GET /v1/memory/archive/search（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/{id}:
+    patch: { tags: [migrated], summary: 'PATCH /v1/memory/{id}（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/import/external:
+    post: { tags: [migrated], summary: 'POST /v1/memory/import/external（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/import/jobs/{jobId}:
+    get: { tags: [migrated], summary: 'GET /v1/memory/import/jobs/{jobId}（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: jobId, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/sources:
+    post: { tags: [migrated], summary: 'POST /v1/memory/sources（v2 B1 自 if 链迁入，语义待补）', responses: { '200': { description: OK } } }
+    get: { tags: [migrated], summary: 'GET /v1/memory/sources（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/sources/{id}:
+    get: { tags: [migrated], summary: 'GET /v1/memory/sources/{id}（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+    delete: { tags: [migrated], summary: 'DELETE /v1/memory/sources/{id}（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+    patch: { tags: [migrated], summary: 'PATCH /v1/memory/sources/{id}（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/sources/{id}/content:
+    get: { tags: [migrated], summary: 'GET /v1/memory/sources/{id}/content（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/sources/{id}/raw:
+    get: { tags: [migrated], summary: 'GET /v1/memory/sources/{id}/raw（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/collections:
+    get: { tags: [memory], summary: '采集器可读的集合清单（D1-a）：只有 id + 名字的投影，供浏览器扩展选存放位置。', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/sources/{id}/preview:
+    get: { tags: [memory], summary: '抽取前预览（D2-1）：块清单 + 首块候选样例。样例不落库。', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '409': { description: '这个来源没走预览' } } }
+  /v1/memory/sources/{id}/preview/confirm:
+    post: { tags: [memory], summary: '预览勾完继续（D2-1）：body.chunks 给要提取的块序号（缺省=全部，空数组=只留档案）。此刻才计导入配额。', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK }, '400': { description: '块号越界' }, '402': { description: '导入配额不足' }, '409': { description: '来源不在预览态' } } }
+  /v1/memory/sources/{id}/extract:
+    post: { tags: [migrated], summary: 'POST /v1/memory/sources/{id}/extract（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/knowledge/search:
+    get: { tags: [knowledge], summary: '学习层 K0：知识卡片检索（只回卡片不回正文，过期条目默认排除）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/knowledge/usage:
+    get: { tags: [knowledge], summary: '学习层 K0：知识条目统计（按掌握度分组）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/knowledge/events:
+    get: { tags: [knowledge], summary: '学习层 K0：append-only 事件流（前后投影，不含正文）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/knowledge/migrate-pkm:
+    post: { tags: [knowledge], summary: '学习层 K0：把 source 上的 pkm_note 提炼笔记升为实体（幂等，不删原字段）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/knowledge/summarize:
+    post: { tags: [knowledge], summary: '学习层：AI 综述落成 summary 笔记（次数制 mindmap_summary，402 超额 / 429 当日上限）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/knowledge/migrate-mindmaps:
+    post: { tags: [knowledge], summary: '学习层：旧 AI 综述 mindmaps/*.md 一次性升为 summary 笔记（幂等，不删原文件）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+  /v1/memory/knowledge/notes:
+    get: { tags: [knowledge], summary: '学习层 K0：列出知识笔记', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    post: { tags: [knowledge], summary: '学习层 K0：新建知识笔记（掌握度恒从 draft 起）', security: [{ bearerAuth: [] }], responses: { '201': { description: OK } } }
+  /v1/memory/knowledge/notes/{id}:
+    get: { tags: [knowledge], summary: '学习层 K0：读一条知识笔记（含正文）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+    patch: { tags: [knowledge], summary: '学习层 K0：更新知识笔记；掌握度降级返回 409', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+    delete: { tags: [knowledge], summary: '学习层 K0：软删知识笔记（置 archived，正文与事件保留）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/knowledge/concepts:
+    get: { tags: [knowledge], summary: '学习层 K0：列出概念（原子 wiki）', security: [{ bearerAuth: [] }], responses: { '200': { description: OK } } }
+    post: { tags: [knowledge], summary: '学习层 K0：新建概念（生长状态恒从 seedling 起）', security: [{ bearerAuth: [] }], responses: { '201': { description: OK } } }
+  /v1/memory/knowledge/concepts/{id}:
+    get: { tags: [knowledge], summary: '学习层 K0：读一条概念', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+    patch: { tags: [knowledge], summary: '学习层 K0：更新概念', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+    delete: { tags: [knowledge], summary: '学习层 K0：软删概念', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+  /v1/memory/sources/{id}/retry:
+    post: { tags: [migrated], summary: 'POST /v1/memory/sources/{id}/retry（v2 B1 自 if 链迁入，语义待补）', security: [{ bearerAuth: [] }], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { '200': { description: OK } } }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    MemoryCaptureRequest:
+      type: object
+      required: [type, content_raw]
+      properties:
+        type:
+          type: string
+          enum: [important_info, personal_trait, key_event, date_reminder]
+        content_raw: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        source:
+          type: string
+          enum: [text, voice, image, passive_event]
+    MemoryItem:
+      type: object
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        type: { type: string }
+        content_raw: { type: string }
+        content_struct: { type: object, additionalProperties: true }
+        tags:
+          type: array
+          items: { type: string }
+        source: { type: string }
+        created_at: { type: string }
+      required: [id, user_id, type, content_raw, tags, source, created_at]
+    Task:
+      type: object
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        title: { type: string }
+        status: { type: string, enum: [todo, done, skipped] }
+        due_date: { type: string }
+        created_at: { type: string }
+      required: [id, user_id, title, status, created_at]
+    LifeTreeSnapshot:
+      type: object
+      properties:
+        roots:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        skills:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        branches:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        goals:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+      required: [roots, skills, branches, goals, tasks]

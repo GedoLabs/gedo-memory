@@ -1,0 +1,5 @@
+node_modules/
+.DS_Store
+*.log
+# gedo-memory 的本地数据目录（GEDO_DATA_DIR）
+data/

@@ -1,0 +1,15 @@
+# core/memory/Dockerfile 专用（BuildKit 认「<Dockerfile>.dockerignore」）：构建上下文是仓库根，只放内核、记忆与 GMP 规范进来。
+*
+!core/kernel
+!core/memory
+!specs/gmp
+
+**/node_modules
+**/.env
+**/.env.*
+**/.DS_Store
+core/kernel/test
+core/memory/test
+core/memory/Dockerfile
+core/memory/Dockerfile.dockerignore
+core/memory/docker-compose.yml

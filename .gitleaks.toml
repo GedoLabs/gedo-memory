@@ -1,0 +1,3 @@
+# gitleaks 配置（Gedo Memory 公开仓）。
+[extend]
+useDefault = true

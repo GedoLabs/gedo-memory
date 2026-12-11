@@ -1,0 +1,3264 @@
+{
+ "$comment": "内核的契约面（实测）：旧文件按 kernelSubOf 分到子模块，列出被别的模块 import 的符号与消费方。第 1 轮搬入按原名导出；由 scripts/modular/scaffold.mjs --kernel 重算。",
+ "head": "404c748f",
+ "generated": "2026-11-03",
+ "totalSymbols": 379,
+ "submodules": {
+  "comms": {
+   "files": {
+    "services/email.service.mjs": [
+     {
+      "symbol": "*",
+      "consumers": [
+       "account",
+       "app",
+       "avatar",
+       "me",
+       "memory",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "sendFeedbackReward",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "lib/sms/verify.mjs": [
+     {
+      "symbol": "isSmsAvailable",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "lib/email/client.mjs": [
+     {
+      "symbol": "sendEmail",
+      "consumers": [
+       "ops"
+      ]
+     }
+    ]
+   }
+  },
+  "db": {
+   "files": {
+    "db/connection.mjs": [
+     {
+      "symbol": "getPool",
+      "consumers": [
+       "app",
+       "memory",
+       "records"
+      ]
+     }
+    ]
+   }
+  },
+  "events": {
+   "files": {
+    "lib/live-bus.mjs": [
+     {
+      "symbol": "activityHappened",
+      "consumers": [
+       "skills",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "jobChanged",
+      "consumers": [
+       "avatar",
+       "skills",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "noticeChanged",
+      "consumers": [
+       "memory",
+       "world"
+      ]
+     }
+    ],
+    "services/user-events.service.mjs": [
+     {
+      "symbol": "subscribe",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "wireUserEvents",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "lib/live-contract.mjs": [
+     {
+      "symbol": "appendActivity",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "DELIVERABLE_PHASES",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "makeActivity",
+      "consumers": [
+       "skills",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "normalizeDeliverableKind",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "normalizeFailReason",
+      "consumers": [
+       "skills",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "normalizeJobPhase",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "normalizeProgress",
+      "consumers": [
+       "skills",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "PAGE_CHECK_STATUSES",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "RENDITION_ROLES",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "RETENTION_CLASSES",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "withStalled",
+      "consumers": [
+       "skills",
+       "tasks"
+      ]
+     }
+    ]
+   }
+  },
+  "http": {
+   "files": {
+    "http/config.mjs": [
+     {
+      "symbol": "ENABLE_LLM",
+      "consumers": [
+       "app",
+       "chat",
+       "memory",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "ROLE",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "RUNS_API",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "RUNS_JOBS",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "writerGateDecision",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "http/body.mjs": [
+     {
+      "symbol": "GMP_PACK_MAX_BYTES",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "MAX_GMP_BYTES",
+      "consumers": [
+       "app",
+       "memory"
+      ]
+     },
+     {
+      "symbol": "readBodyBuffer",
+      "consumers": [
+       "app",
+       "avatar",
+       "chat",
+       "me",
+       "memory",
+       "ops",
+       "skills"
+      ]
+     },
+     {
+      "symbol": "readBodyToTempFile",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "readFormOrJsonBody",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "readJsonBody",
+      "consumers": [
+       "app",
+       "chat"
+      ]
+     }
+    ],
+    "http/rate-limit.mjs": [
+     {
+      "symbol": "a2aPushRateAllow",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "emailCodeRateAllow",
+      "consumers": [
+       "account",
+       "app",
+       "avatar",
+       "me"
+      ]
+     },
+     {
+      "symbol": "oauthRateAllow",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "oauthRegisterRateAllow",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "personaRateAllow",
+      "consumers": [
+       "account",
+       "app",
+       "avatar",
+       "connect"
+      ]
+     },
+     {
+      "symbol": "ttsAllow",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "voiceTranscribeAllow",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "watchCodeRateAllow",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "watchPollRateAllow",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "widgetTokenRateAllow",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "http/request.mjs": [
+     {
+      "symbol": "clientIp",
+      "consumers": [
+       "account",
+       "app",
+       "avatar",
+       "connect",
+       "me",
+       "memory",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "clientKind",
+      "consumers": [
+       "chat"
+      ]
+     }
+    ],
+    "http/route-context.mjs": [
+     {
+      "symbol": "*dynamic",
+      "consumers": [
+       "account",
+       "avatar",
+       "chat",
+       "connect",
+       "me",
+       "memory",
+       "ops",
+       "records",
+       "skills",
+       "sovereignty",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "createRouteContext",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "http/sse.mjs": [
+     {
+      "symbol": "activeSseConns",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "beginSSE",
+      "consumers": [
+       "app",
+       "avatar",
+       "chat"
+      ]
+     },
+     {
+      "symbol": "sendSSE",
+      "consumers": [
+       "app",
+       "avatar",
+       "chat",
+       "tasks"
+      ]
+     }
+    ],
+    "http/respond.mjs": [
+     {
+      "symbol": "corsHeaders",
+      "consumers": [
+       "app",
+       "chat",
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "sendInternalError",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "sendJson",
+      "consumers": [
+       "app",
+       "chat",
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "sendText",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "sendVaultLocked",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "http/uploads.mjs": [
+     {
+      "symbol": "ensureUploadsDir",
+      "consumers": [
+       "app",
+       "avatar",
+       "chat",
+       "me",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "isHtmlUpload",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "redirectsToObjectStore",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "sniffImageExt",
+      "consumers": [
+       "app",
+       "avatar",
+       "me",
+       "ops",
+       "records",
+       "runtime"
+      ]
+     },
+     {
+      "symbol": "uploadMimeOf",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "uploadResponseHeaders",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "UPLOADS_DIR",
+      "consumers": [
+       "app",
+       "avatar",
+       "chat",
+       "me",
+       "memory",
+       "ops",
+       "runtime"
+      ]
+     }
+    ],
+    "http/support-guard.mjs": [
+     {
+      "symbol": "supportCreateAllow",
+      "consumers": [
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "supportVerifyAllow",
+      "consumers": [
+       "ops"
+      ]
+     },
+     {
+      "symbol": "unverifiedCapReached",
+      "consumers": [
+       "ops"
+      ]
+     }
+    ],
+    "http/router.mjs": [
+     {
+      "symbol": "createRouter",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "http/email-code-responses.mjs": [
+     {
+      "symbol": "createEmailCodeResponders",
+      "consumers": [
+       "app"
+      ]
+     }
+    ]
+   }
+  },
+  "identity": {
+   "files": {
+    "lib/crypto.mjs": [
+     {
+      "symbol": "decryptSecret",
+      "consumers": [
+       "chat",
+       "connect"
+      ]
+     },
+     {
+      "symbol": "default",
+      "consumers": [
+       "chat",
+       "memory"
+      ]
+     },
+     {
+      "symbol": "deriveTokenSecret",
+      "consumers": [
+       "chat",
+       "connect",
+       "memory"
+      ]
+     },
+     {
+      "symbol": "encryptSecret",
+      "consumers": [
+       "chat",
+       "connect"
+      ]
+     },
+     {
+      "symbol": "generatePatToken",
+      "consumers": [
+       "app",
+       "connect"
+      ]
+     },
+     {
+      "symbol": "hashPassword",
+      "consumers": [
+       "account",
+       "app",
+       "me"
+      ]
+     },
+     {
+      "symbol": "hashPatToken",
+      "consumers": [
+       "connect"
+      ]
+     },
+     {
+      "symbol": "hashToken",
+      "consumers": [
+       "chat",
+       "connect",
+       "ops",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "maskSecret",
+      "consumers": [
+       "connect"
+      ]
+     },
+     {
+      "symbol": "nowIso",
+      "consumers": [
+       "connect",
+       "memory",
+       "records",
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "opaqueUserRef",
+      "consumers": [
+       "connect"
+      ]
+     },
+     {
+      "symbol": "randomId",
+      "consumers": [
+       "app",
+       "avatar",
+       "chat",
+       "connect",
+       "memory",
+       "ops",
+       "records",
+       "runtime",
+       "skills",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "randomToken",
+      "consumers": [
+       "chat",
+       "connect",
+       "ops",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "signJwt",
+      "consumers": [
+       "app",
+       "connect"
+      ]
+     },
+     {
+      "symbol": "verifyJwt",
+      "consumers": [
+       "connect"
+      ]
+     },
+     {
+      "symbol": "verifyPassword",
+      "consumers": [
+       "account",
+       "app",
+       "me"
+      ]
+     }
+    ],
+    "lib/email-code.mjs": [
+     {
+      "symbol": "checkEmailCode",
+      "consumers": [
+       "account",
+       "app",
+       "me",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "CODE_MAX_ATTEMPTS",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "CODE_RESEND_COOLDOWN_MS",
+      "consumers": [
+       "app",
+       "memory"
+      ]
+     },
+     {
+      "symbol": "CODE_TTL_MS",
+      "consumers": [
+       "app",
+       "memory"
+      ]
+     },
+     {
+      "symbol": "emailCodeRequired",
+      "consumers": [
+       "app",
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "issueEmailCode",
+      "consumers": [
+       "app",
+       "memory",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "isValidEmail",
+      "consumers": [
+       "app",
+       "avatar",
+       "me",
+       "memory",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "normalizePurpose",
+      "consumers": [
+       "app",
+       "avatar",
+       "me"
+      ]
+     }
+    ],
+    "http/auth.mjs": [
+     {
+      "symbol": "BILLING_WEBHOOK_TOKEN_ENV",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "billingWebhookHealth",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "createAuthGuards",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "requireBillingWebhook",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "requireCallAgent",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "requireCallCaller",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "requireInternalCaller",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "requireTalkCaller",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "requireTalkInbound",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "http/registration-gate.mjs": [
+     {
+      "symbol": "createInviteRequired",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "INVITE_CODES",
+      "consumers": [
+       "account",
+       "app"
+      ]
+     },
+     {
+      "symbol": "OPEN_REG_MAX_USERS",
+      "consumers": [
+       "app",
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "REQUIRE_INVITE",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "http/session.mjs": [
+     {
+      "symbol": "createSessionHelpers",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "DEVICE_TOKEN_TTL_SEC",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "sessionTtlSec",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "http/refresh-cookie.mjs": [
+     {
+      "symbol": "clearRefreshCookieHeader",
+      "consumers": [
+       "account",
+       "me"
+      ]
+     },
+     {
+      "symbol": "deviceLabel",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "newRefreshToken",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "readRefreshCookie",
+      "consumers": [
+       "account",
+       "me"
+      ]
+     },
+     {
+      "symbol": "REFRESH_TTL_MS",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "refreshCookieHeader",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "refreshTokenHash",
+      "consumers": [
+       "account",
+       "me"
+      ]
+     }
+    ],
+    "lib/oauth.mjs": [
+     {
+      "symbol": "canUnlinkIdentity",
+      "consumers": [
+       "app",
+       "me"
+      ]
+     },
+     {
+      "symbol": "resolveAccountDeletion",
+      "consumers": [
+       "app",
+       "me"
+      ]
+     },
+     {
+      "symbol": "resolveSocialLogin",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "verifyAppleIdToken",
+      "consumers": [
+       "account",
+       "app",
+       "me"
+      ]
+     },
+     {
+      "symbol": "verifyGoogleIdToken",
+      "consumers": [
+       "account",
+       "app",
+       "me"
+      ]
+     }
+    ],
+    "security/login-guard.mjs": [
+     {
+      "symbol": "loginIpAllow",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "passwordLoginLock",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "recordMfaFailure",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "recordPasswordFailure",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "recordPasswordSuccess",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "security/password-policy.mjs": [
+     {
+      "symbol": "checkNewPassword",
+      "consumers": [
+       "account",
+       "me"
+      ]
+     }
+    ],
+    "security/devices.mjs": [
+     {
+      "symbol": "maskIp",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "security/mfa.mjs": [
+     {
+      "symbol": "issueRecoveryCodes",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "mfaMethods",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "mfaState",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "openTotpSecret",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "sealTotpSecret",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "totpAvailable",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "security/phone.mjs": [
+     {
+      "symbol": "isSmsCountryAllowed",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "maskPhone",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "normalizePhone",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "smsCountryOptions",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "security/phone-otp.mjs": [
+     {
+      "symbol": "checkPhoneCode",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "phoneAttemptAllow",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "sendPhoneCode",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "security/rules.mjs": [
+     {
+      "symbol": "PASSWORD_MIN_LENGTH",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "TOTP_SETUP_TTL_MS",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "USER_EVENTS_MAX",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "USER_EVENTS_VISIBLE_MS",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "security/totp.mjs": [
+     {
+      "symbol": "generateTotpSecret",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "otpauthUrl",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "verifyTotp",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "lib/request-user.mjs": [
+     {
+      "symbol": "currentRequestCountry",
+      "consumers": [
+       "avatar",
+       "chat"
+      ]
+     },
+     {
+      "symbol": "currentUserId",
+      "consumers": [
+       "chat",
+       "runtime"
+      ]
+     },
+     {
+      "symbol": "runAsUser",
+      "consumers": [
+       "memory",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "runWithRequestContext",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "setRequestCountry",
+      "consumers": [
+       "avatar",
+       "chat"
+      ]
+     }
+    ],
+    "identity/ban.mjs": [
+     {
+      "symbol": "AccountBannedError",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "assertNotBanned",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "BAN_APPEAL_COOLDOWN_DAYS",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "BAN_DURATION_DAYS",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "BAN_NOTE_MAX",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "BAN_REASONS",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "bannedBody",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "banPublicView",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "banRecord",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "canonicalEmail",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "findBannedByEmail",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "isAccountBannedError",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "isBanned",
+      "consumers": [
+       "account",
+       "app",
+       "ops"
+      ]
+     }
+    ]
+   }
+  },
+  "jobs": {
+   "files": {
+    "lib/job-queue.mjs": [
+     {
+      "symbol": "cancelJobsBySource",
+      "consumers": [
+       "app",
+       "connect",
+       "memory"
+      ]
+     },
+     {
+      "symbol": "deferJob",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "enqueueJob",
+      "consumers": [
+       "app",
+       "connect",
+       "memory"
+      ]
+     },
+     {
+      "symbol": "getJob",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "getQueuePosition",
+      "consumers": [
+       "app",
+       "chat",
+       "memory"
+      ]
+     },
+     {
+      "symbol": "initJobQueue",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "registerJobHandler",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "sweepFinishedJobs",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "lib/cron-schedule.mjs": [
+     {
+      "symbol": "isValidCron",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "nextCronOccurrence",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "nextRunAt",
+      "consumers": [
+       "app",
+       "runtime",
+       "skills",
+       "tasks"
+      ]
+     }
+    ],
+    "jobs/recurring.mjs": [
+     {
+      "symbol": "createRecurringScheduler",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "schedulerEnabled",
+      "consumers": [
+       "app"
+      ]
+     }
+    ]
+   }
+  },
+  "llm": {
+   "files": {
+    "llm/usage-accumulator.mjs": [
+     {
+      "symbol": "createUsageAccumulator",
+      "consumers": [
+       "avatar",
+       "me",
+       "runtime"
+      ]
+     },
+     {
+      "symbol": "normalizeUsage",
+      "consumers": [
+       "avatar",
+       "skills",
+       "world"
+      ]
+     }
+    ],
+    "llm/router.mjs": [
+     {
+      "symbol": "default",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "getLLMRouter",
+      "consumers": [
+       "app",
+       "avatar",
+       "chat",
+       "connect",
+       "memory",
+       "records",
+       "runtime",
+       "skills",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "resolveApiKey",
+      "consumers": [
+       "chat"
+      ]
+     }
+    ],
+    "llm/proxy.mjs": [
+     {
+      "symbol": "applyProxy",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "makeProxyAgent",
+      "consumers": [
+       "avatar",
+       "connect",
+       "memory",
+       "skills"
+      ]
+     },
+     {
+      "symbol": "resolveProxyUrl",
+      "consumers": [
+       "chat"
+      ]
+     }
+    ],
+    "llm/json-utils.mjs": [
+     {
+      "symbol": "parseLLMJson",
+      "consumers": [
+       "chat"
+      ]
+     }
+    ],
+    "llm/tasks.mjs": [
+     {
+      "symbol": "default",
+      "consumers": [
+       "world"
+      ]
+     },
+     {
+      "symbol": "getTask",
+      "consumers": [
+       "memory",
+       "world"
+      ]
+     },
+     {
+      "symbol": "isSovereignMode",
+      "consumers": [
+       "avatar",
+       "skills"
+      ]
+     },
+     {
+      "symbol": "registerTasks",
+      "consumers": [
+       "world"
+      ]
+     },
+     {
+      "symbol": "taskOwner",
+      "consumers": [
+       "world"
+      ]
+     }
+    ],
+    "llm/twin.provider.mjs": [
+     {
+      "symbol": "ADAPTER_NAME_RE",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "twinEndpointConfig",
+      "consumers": [
+       "avatar"
+      ]
+     }
+    ],
+    "llm/anthropic.provider.mjs": [
+     {
+      "symbol": "AnthropicProvider",
+      "consumers": [
+       "sovereignty"
+      ]
+     }
+    ],
+    "llm/claude-fast.provider.mjs": [
+     {
+      "symbol": "claudeFastLaneEnabled",
+      "consumers": [
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "ClaudeFastProvider",
+      "consumers": [
+       "sovereignty"
+      ]
+     }
+    ],
+    "llm/openai-enhanced.provider.mjs": [
+     {
+      "symbol": "OpenAIEnhancedProvider",
+      "consumers": [
+       "sovereignty"
+      ]
+     }
+    ],
+    "domains/llm/routes.mjs": [
+     {
+      "symbol": "*",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "llm/image.provider.mjs": [
+     {
+      "symbol": "createImageProvider",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "IMAGE_COST_USD",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "IMAGE_MODEL_EDIT",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "IMAGE_MODEL_GENERATE",
+      "consumers": [
+       "avatar"
+      ]
+     }
+    ],
+    "llm/image-blocks.mjs": [
+     {
+      "symbol": "imageBlockFromBuffer",
+      "consumers": [
+       "runtime"
+      ]
+     }
+    ],
+    "llm/shadow.mjs": [
+     {
+      "symbol": "maybeRunShadow",
+      "consumers": [
+       "runtime"
+      ]
+     }
+    ],
+    "llm/lanes.mjs": [
+     {
+      "symbol": "isDeepLaneConfigured",
+      "consumers": [
+       "runtime"
+      ]
+     }
+    ],
+    "llm/provider.mjs": [
+     {
+      "symbol": "createLLMProvider",
+      "consumers": [
+       "memory"
+      ]
+     }
+    ]
+   }
+  },
+  "notify": {
+   "files": {
+    "services/notification.service.mjs": [
+     {
+      "symbol": "notify",
+      "consumers": [
+       "account",
+       "app",
+       "avatar",
+       "chat",
+       "connect",
+       "skills",
+       "tasks",
+       "world"
+      ]
+     },
+     {
+      "symbol": "resolveLang",
+      "consumers": [
+       "account",
+       "avatar",
+       "connect",
+       "tasks",
+       "world"
+      ]
+     },
+     {
+      "symbol": "serializeNotification",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "services/push-delivery.service.mjs": [
+     {
+      "symbol": "collapseIdOf",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "collectDesktopPending",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "enqueuePush",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "nextWorkWindow",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "registerPushWorkers",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "services/expo-push.client.mjs": [
+     {
+      "symbol": "isExpoPushToken",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "services/notification-prefs.mjs": [
+     {
+      "symbol": "applyNotificationPrefsPatch",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "quietHoursStatus",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "resolveNotificationPrefs",
+      "consumers": [
+       "app",
+       "tasks"
+      ]
+     }
+    ],
+    "domains/notifications/routes.mjs": [
+     {
+      "symbol": "*",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "domains/push/routes.mjs": [
+     {
+      "symbol": "*",
+      "consumers": [
+       "app"
+      ]
+     }
+    ]
+   }
+  },
+  "platform": {
+   "files": {
+    "lib/rollout.mjs": [
+     {
+      "symbol": "inRollout",
+      "consumers": [
+       "avatar",
+       "connect",
+       "runtime",
+       "skills",
+       "world"
+      ]
+     }
+    ],
+    "lib/ai-consent.mjs": [
+     {
+      "symbol": "aiConsentState",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "aiSharingDeclined",
+      "consumers": [
+       "account",
+       "avatar",
+       "chat",
+       "memory",
+       "runtime",
+       "skills",
+       "tasks",
+       "world"
+      ]
+     },
+     {
+      "symbol": "assertAiSharingAllowed",
+      "consumers": [
+       "chat",
+       "runtime",
+       "skills"
+      ]
+     },
+     {
+      "symbol": "isAiConsentRequiredError",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "setAiConsent",
+      "consumers": [
+       "account"
+      ]
+     }
+    ],
+    "lib/web-fetch.mjs": [
+     {
+      "symbol": "assertPublicHost",
+      "consumers": [
+       "connect"
+      ]
+     },
+     {
+      "symbol": "fetchPublicUrl",
+      "consumers": [
+       "connect",
+       "memory",
+       "skills"
+      ]
+     },
+     {
+      "symbol": "GEDO_BOT_UA",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "isPrivateIp",
+      "consumers": [
+       "connect"
+      ]
+     }
+    ],
+    "lib/language.mjs": [
+     {
+      "symbol": "normalizeLang",
+      "consumers": [
+       "account",
+       "app",
+       "avatar",
+       "chat",
+       "connect",
+       "memory",
+       "records",
+       "runtime",
+       "skills",
+       "tasks",
+       "world"
+      ]
+     },
+     {
+      "symbol": "outputLanguageDirective",
+      "consumers": [
+       "app",
+       "chat",
+       "memory",
+       "runtime",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "replyLanguageDirective",
+      "consumers": [
+       "avatar",
+       "runtime",
+       "tasks"
+      ]
+     }
+    ],
+    "lib/timezone.mjs": [
+     {
+      "symbol": "*dynamic",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "accountTimezone",
+      "consumers": [
+       "account",
+       "app",
+       "avatar",
+       "chat",
+       "connect",
+       "me",
+       "memory",
+       "records",
+       "runtime",
+       "skills",
+       "tasks",
+       "world"
+      ]
+     },
+     {
+      "symbol": "FALLBACK_TIMEZONE",
+      "consumers": [
+       "connect",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "isValidTimeZone",
+      "consumers": [
+       "account",
+       "app"
+      ]
+     },
+     {
+      "symbol": "resolveNow",
+      "consumers": [
+       "memory",
+       "runtime",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "toWallClock",
+      "consumers": [
+       "app",
+       "avatar",
+       "chat",
+       "connect",
+       "me",
+       "memory",
+       "records",
+       "runtime",
+       "skills",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "tzOffsetMs",
+      "consumers": [
+       "account",
+       "world"
+      ]
+     },
+     {
+      "symbol": "wallClockToUtcIso",
+      "consumers": [
+       "chat",
+       "connect",
+       "records",
+       "runtime",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "weekdayInTz",
+      "consumers": [
+       "avatar",
+       "chat",
+       "runtime"
+      ]
+     }
+    ],
+    "brief/period.mjs": [
+     {
+      "symbol": "dayKeyOf",
+      "consumers": [
+       "chat",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "daysBetween",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "naturalWindow",
+      "consumers": [
+       "app",
+       "chat",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "parsePeriodKey",
+      "consumers": [
+       "chat",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "periodKeyOfDay",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "periodLabel",
+      "consumers": [
+       "app",
+       "chat"
+      ]
+     },
+     {
+      "symbol": "previousPeriodKey",
+      "consumers": [
+       "app",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "shiftDay",
+      "consumers": [
+       "app",
+       "chat"
+      ]
+     },
+     {
+      "symbol": "weekdayOf",
+      "consumers": [
+       "app",
+       "chat"
+      ]
+     }
+    ],
+    "lib/clip-text.mjs": [
+     {
+      "symbol": "clipAtWord",
+      "consumers": [
+       "chat",
+       "runtime",
+       "tasks"
+      ]
+     }
+    ],
+    "brief/figures.mjs": [
+     {
+      "symbol": "compareFigure",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "hoursFigure",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "listFigure",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "progressFigure",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "quoteFigure",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "rescheduleDaypart",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "shortDate",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "shortDateRange",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "sparkFigure",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "statFigure",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "timelineFigure",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "trailFigure",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "weekFigure",
+      "consumers": [
+       "chat",
+       "tasks"
+      ]
+     }
+    ],
+    "lib/constants.mjs": [
+     {
+      "symbol": "default",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "LIFE_DIMENSIONS",
+      "consumers": [
+       "chat",
+       "memory",
+       "tasks",
+       "world"
+      ]
+     }
+    ],
+    "lib/flags.mjs": [
+     {
+      "symbol": "getAllFlags",
+      "consumers": [
+       "app",
+       "me"
+      ]
+     },
+     {
+      "symbol": "goalsEmergeMode",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "isEnabled",
+      "consumers": [
+       "avatar",
+       "chat",
+       "me",
+       "runtime",
+       "sovereignty",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "roleLooksFor",
+      "consumers": [
+       "me"
+      ]
+     },
+     {
+      "symbol": "shellV3For",
+      "consumers": [
+       "me"
+      ]
+     },
+     {
+      "symbol": "taskCloseoutMode",
+      "consumers": [
+       "me",
+       "tasks"
+      ]
+     }
+    ],
+    "lib/metrics.mjs": [
+     {
+      "symbol": "*",
+      "consumers": [
+       "app",
+       "avatar",
+       "chat",
+       "memory",
+       "records",
+       "runtime",
+       "sovereignty",
+       "tasks",
+       "world"
+      ]
+     }
+    ],
+    "lib/cloud-hooks.mjs": [
+     {
+      "symbol": "default",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "getCloudHook",
+      "consumers": [
+       "account",
+       "avatar",
+       "chat",
+       "connect",
+       "me",
+       "memory",
+       "records",
+       "runtime",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "registerCloudHook",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "lib/object-store.mjs": [
+     {
+      "symbol": "*dynamic",
+      "consumers": [
+       "world"
+      ]
+     },
+     {
+      "symbol": "deleteObject",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "getObject",
+      "consumers": [
+       "avatar",
+       "skills"
+      ]
+     },
+     {
+      "symbol": "isObjectStoreConfigured",
+      "consumers": [
+       "skills",
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "putObject",
+      "consumers": [
+       "skills"
+      ]
+     }
+    ],
+    "lib/credential-compensator.mjs": [
+     {
+      "symbol": "enqueueCompensation",
+      "consumers": [
+       "account",
+       "app",
+       "me"
+      ]
+     },
+     {
+      "symbol": "startCompensator",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "stopCompensator",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "lib/edition.mjs": [
+     {
+      "symbol": "default",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "isCloud",
+      "consumers": [
+       "account",
+       "app",
+       "avatar",
+       "ops",
+       "skills"
+      ]
+     },
+     {
+      "symbol": "isOSS",
+      "consumers": [
+       "account",
+       "avatar",
+       "memory"
+      ]
+     }
+    ],
+    "lib/redis-client.mjs": [
+     {
+      "symbol": "closeRedisClient",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "getRedisClient",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "isRedisAvailable",
+      "consumers": [
+       "account",
+       "app",
+       "me"
+      ]
+     }
+    ],
+    "lib/redis-credential-cache.mjs": [
+     {
+      "symbol": "deleteCredentialCache",
+      "consumers": [
+       "account",
+       "app",
+       "me"
+      ]
+     },
+     {
+      "symbol": "readCredentialCache",
+      "consumers": [
+       "account",
+       "app"
+      ]
+     },
+     {
+      "symbol": "updateCredentialCachePassword",
+      "consumers": [
+       "account",
+       "app",
+       "me"
+      ]
+     },
+     {
+      "symbol": "writeCredentialCache",
+      "consumers": [
+       "account",
+       "app"
+      ]
+     }
+    ],
+    "lib/file-access.mjs": [
+     {
+      "symbol": "exchangeForOpenLink",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "heldUploadName",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "isPrivateUploadName",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "signUploadsDeep",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "signUploadUrl",
+      "consumers": [
+       "chat",
+       "ops",
+       "runtime",
+       "skills"
+      ]
+     },
+     {
+      "symbol": "stripUploadSignature",
+      "consumers": [
+       "chat",
+       "ops"
+      ]
+     },
+     {
+      "symbol": "UPLOAD_PREFIX",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "uploadNameFromPath",
+      "consumers": [
+       "skills",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "verifyUploadSignature",
+      "consumers": [
+       "avatar"
+      ]
+     }
+    ],
+    "lib/upload-blobs.mjs": [
+     {
+      "symbol": "deleteUploadBlob",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "parseRange",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "readUploadBuffer",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "resolveUploadForServe",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "statUploadBlob",
+      "consumers": [
+       "chat",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "writeLocalUpload",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "writeUploadBlob",
+      "consumers": [
+       "skills"
+      ]
+     }
+    ],
+    "memory/secret-scrub.mjs": [
+     {
+      "symbol": "scrubFields",
+      "consumers": [
+       "memory",
+       "runtime",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "scrubSecrets",
+      "consumers": [
+       "avatar",
+       "memory",
+       "ops",
+       "tasks"
+      ]
+     }
+    ],
+    "lib/idempotency.mjs": [
+     {
+      "symbol": "abortIdempotent",
+      "consumers": [
+       "memory",
+       "records",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "beginIdempotent",
+      "consumers": [
+       "memory",
+       "records",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "normalizeRequestId",
+      "consumers": [
+       "memory",
+       "records",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "settleIdempotent",
+      "consumers": [
+       "memory",
+       "records",
+       "tasks"
+      ]
+     }
+    ],
+    "lib/sensitive-spans.mjs": [
+     {
+      "symbol": "findSensitiveSpans",
+      "consumers": [
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "scrubSensitive",
+      "consumers": [
+       "memory"
+      ]
+     }
+    ],
+    "lib/agent-bridge.mjs": [
+     {
+      "symbol": "agentBridge",
+      "consumers": [
+       "chat"
+      ]
+     },
+     {
+      "symbol": "bindAgentBridge",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "lib/redis-active-store.mjs": [
+     {
+      "symbol": "readActiveUser",
+      "consumers": [
+       "account",
+       "app"
+      ]
+     },
+     {
+      "symbol": "writeActiveUser",
+      "consumers": [
+       "account",
+       "app"
+      ]
+     }
+    ],
+    "lib/dedup.mjs": [
+     {
+      "symbol": "captureDedupKey",
+      "consumers": [
+       "connect"
+      ]
+     },
+     {
+      "symbol": "captureText",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "diceCoefficient",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "factValuesConflict",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "isNearDuplicate",
+      "consumers": [
+       "avatar",
+       "connect",
+       "memory",
+       "runtime",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "isSameFact",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "normalizeForDedup",
+      "consumers": [
+       "avatar",
+       "connect",
+       "memory",
+       "runtime",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "numbersOrDatesDiffer",
+      "consumers": [
+       "memory"
+      ]
+     }
+    ],
+    "lib/geo/cities.mjs": [
+     {
+      "symbol": "detectPlacesInText",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "lookupPlace",
+      "consumers": [
+       "memory"
+      ]
+     }
+    ],
+    "lib/markdown-html.mjs": [
+     {
+      "symbol": "extractMarkdownTables",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "markdownTitle",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "markdownToHtml",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "stripCardFences",
+      "consumers": [
+       "memory",
+       "skills"
+      ]
+     }
+    ],
+    "lib/public-base.mjs": [
+     {
+      "symbol": "publicBaseHealth",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "lib/media-probe.mjs": [
+     {
+      "symbol": "hasContentCredentials",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "probeImageSize",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "probePdfPages",
+      "consumers": [
+       "skills"
+      ]
+     }
+    ],
+    "lib/title-case.mjs": [
+     {
+      "symbol": "sentenceCaseTitle",
+      "consumers": [
+       "chat",
+       "runtime"
+      ]
+     }
+    ],
+    "lib/safe-link.mjs": [
+     {
+      "symbol": "isWebUrl",
+      "consumers": [
+       "tasks"
+      ]
+     }
+    ],
+    "lib/xlsx-writer.mjs": [
+     {
+      "symbol": "cellValue",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "writeCsv",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "writeXlsx",
+      "consumers": [
+       "skills"
+      ]
+     }
+    ],
+    "lib/analytics-store.mjs": [
+     {
+      "symbol": "appendAnalyticsEvent",
+      "consumers": [
+       "connect"
+      ]
+     }
+    ],
+    "lib/robots.mjs": [
+     {
+      "symbol": "parseRobots",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "robotsVerdict",
+      "consumers": [
+       "skills"
+      ]
+     }
+    ],
+    "lib/user-serial.mjs": [
+     {
+      "symbol": "runSerial",
+      "consumers": [
+       "memory"
+      ]
+     }
+    ],
+    "lib/failure-reason.mjs": [
+     {
+      "symbol": "classifyFailure",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "failureReason",
+      "consumers": [
+       "tasks"
+      ]
+     }
+    ],
+    "lib/log-snippet.mjs": [
+     {
+      "symbol": "errorForLog",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "logSnippet",
+      "consumers": [
+       "tasks"
+      ]
+     }
+    ]
+   }
+  },
+  "store": {
+   "files": {
+    "lib/store.mjs": [
+     {
+      "symbol": "*dynamic",
+      "consumers": [
+       "account"
+      ]
+     },
+     {
+      "symbol": "default",
+      "consumers": [
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "dropRequestStoreCache",
+      "consumers": [
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "flushStore",
+      "consumers": [
+       "app",
+       "memory"
+      ]
+     },
+     {
+      "symbol": "initStore",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "isOwnerTestSession",
+      "consumers": [
+       "avatar"
+      ]
+     },
+     {
+      "symbol": "pendingActionTtlMs",
+      "consumers": [
+       "skills"
+      ]
+     },
+     {
+      "symbol": "pgStoreStats",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "recordsBackendName",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "SESSION_POLICIES",
+      "consumers": [
+       "memory"
+      ]
+     },
+     {
+      "symbol": "Store",
+      "consumers": [
+       "account",
+       "app",
+       "avatar",
+       "chat",
+       "connect",
+       "memory",
+       "records",
+       "runtime",
+       "skills",
+       "sovereignty",
+       "tasks"
+      ]
+     },
+     {
+      "symbol": "storeBackendName",
+      "consumers": [
+       "app",
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "withStoreBatch",
+      "consumers": [
+       "account",
+       "app",
+       "memory",
+       "ops",
+       "runtime"
+      ]
+     },
+     {
+      "symbol": "withStoreCache",
+      "consumers": [
+       "app",
+       "tasks"
+      ]
+     }
+    ],
+    "lib/user-data-registry.mjs": [
+     {
+      "symbol": "purgeRegisteredUserData",
+      "consumers": [
+       "me"
+      ]
+     },
+     {
+      "symbol": "registeredUserDataPurgers",
+      "consumers": [
+       "account",
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "registerUserDataPurger",
+      "consumers": [
+       "account",
+       "app",
+       "sovereignty"
+      ]
+     }
+    ],
+    "lib/store-pg.mjs": [
+     {
+      "symbol": "*",
+      "consumers": [
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "startChangeListener",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "stopChangeListener",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "usePgStore",
+      "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "writerModel",
+      "consumers": [
+       "app"
+      ]
+     }
+    ],
+    "lib/data-dir.mjs": [
+     {
+      "symbol": "DATA_DIR",
+      "consumers": [
+       "account",
+       "app",
+       "chat",
+       "ops",
+       "sovereignty",
+       "world"
+      ]
+     },
+     {
+      "symbol": "dataPath",
+      "consumers": [
+       "app",
+       "avatar",
+       "memory",
+       "runtime",
+       "skills",
+       "sovereignty"
+      ]
+     }
+    ],
+    "lib/fs-atomic.mjs": [
+     {
+      "symbol": "writeFileAtomic",
+      "consumers": [
+       "account",
+       "sovereignty"
+      ]
+     },
+     {
+      "symbol": "writeJsonAtomic",
+      "consumers": [
+       "memory"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "symbolIndex": {
+  "default": "platform:lib/edition.mjs",
+  "dropRequestStoreCache": "store:lib/store.mjs",
+  "flushStore": "store:lib/store.mjs",
+  "initStore": "store:lib/store.mjs",
+  "isOwnerTestSession": "store:lib/store.mjs",
+  "pendingActionTtlMs": "store:lib/store.mjs",
+  "pgStoreStats": "store:lib/store.mjs",
+  "recordsBackendName": "store:lib/store.mjs",
+  "SESSION_POLICIES": "store:lib/store.mjs",
+  "Store": "store:lib/store.mjs",
+  "storeBackendName": "store:lib/store.mjs",
+  "withStoreBatch": "store:lib/store.mjs",
+  "withStoreCache": "store:lib/store.mjs",
+  "decryptSecret": "identity:lib/crypto.mjs",
+  "deriveTokenSecret": "identity:lib/crypto.mjs",
+  "encryptSecret": "identity:lib/crypto.mjs",
+  "generatePatToken": "identity:lib/crypto.mjs",
+  "hashPassword": "identity:lib/crypto.mjs",
+  "hashPatToken": "identity:lib/crypto.mjs",
+  "hashToken": "identity:lib/crypto.mjs",
+  "maskSecret": "identity:lib/crypto.mjs",
+  "nowIso": "identity:lib/crypto.mjs",
+  "opaqueUserRef": "identity:lib/crypto.mjs",
+  "randomId": "identity:lib/crypto.mjs",
+  "randomToken": "identity:lib/crypto.mjs",
+  "signJwt": "identity:lib/crypto.mjs",
+  "verifyJwt": "identity:lib/crypto.mjs",
+  "verifyPassword": "identity:lib/crypto.mjs",
+  "inRollout": "platform:lib/rollout.mjs",
+  "aiConsentState": "platform:lib/ai-consent.mjs",
+  "aiSharingDeclined": "platform:lib/ai-consent.mjs",
+  "assertAiSharingAllowed": "platform:lib/ai-consent.mjs",
+  "isAiConsentRequiredError": "platform:lib/ai-consent.mjs",
+  "setAiConsent": "platform:lib/ai-consent.mjs",
+  "createUsageAccumulator": "llm:llm/usage-accumulator.mjs",
+  "normalizeUsage": "llm:llm/usage-accumulator.mjs",
+  "assertPublicHost": "platform:lib/web-fetch.mjs",
+  "fetchPublicUrl": "platform:lib/web-fetch.mjs",
+  "GEDO_BOT_UA": "platform:lib/web-fetch.mjs",
+  "isPrivateIp": "platform:lib/web-fetch.mjs",
+  "getLLMRouter": "llm:llm/router.mjs",
+  "resolveApiKey": "llm:llm/router.mjs",
+  "normalizeLang": "platform:lib/language.mjs",
+  "outputLanguageDirective": "platform:lib/language.mjs",
+  "replyLanguageDirective": "platform:lib/language.mjs",
+  "accountTimezone": "platform:lib/timezone.mjs",
+  "FALLBACK_TIMEZONE": "platform:lib/timezone.mjs",
+  "isValidTimeZone": "platform:lib/timezone.mjs",
+  "resolveNow": "platform:lib/timezone.mjs",
+  "toWallClock": "platform:lib/timezone.mjs",
+  "tzOffsetMs": "platform:lib/timezone.mjs",
+  "wallClockToUtcIso": "platform:lib/timezone.mjs",
+  "weekdayInTz": "platform:lib/timezone.mjs",
+  "dayKeyOf": "platform:brief/period.mjs",
+  "daysBetween": "platform:brief/period.mjs",
+  "naturalWindow": "platform:brief/period.mjs",
+  "parsePeriodKey": "platform:brief/period.mjs",
+  "periodKeyOfDay": "platform:brief/period.mjs",
+  "periodLabel": "platform:brief/period.mjs",
+  "previousPeriodKey": "platform:brief/period.mjs",
+  "shiftDay": "platform:brief/period.mjs",
+  "weekdayOf": "platform:brief/period.mjs",
+  "clipAtWord": "platform:lib/clip-text.mjs",
+  "compareFigure": "platform:brief/figures.mjs",
+  "hoursFigure": "platform:brief/figures.mjs",
+  "listFigure": "platform:brief/figures.mjs",
+  "progressFigure": "platform:brief/figures.mjs",
+  "quoteFigure": "platform:brief/figures.mjs",
+  "rescheduleDaypart": "platform:brief/figures.mjs",
+  "shortDate": "platform:brief/figures.mjs",
+  "shortDateRange": "platform:brief/figures.mjs",
+  "sparkFigure": "platform:brief/figures.mjs",
+  "statFigure": "platform:brief/figures.mjs",
+  "timelineFigure": "platform:brief/figures.mjs",
+  "trailFigure": "platform:brief/figures.mjs",
+  "weekFigure": "platform:brief/figures.mjs",
+  "LIFE_DIMENSIONS": "platform:lib/constants.mjs",
+  "getAllFlags": "platform:lib/flags.mjs",
+  "goalsEmergeMode": "platform:lib/flags.mjs",
+  "isEnabled": "platform:lib/flags.mjs",
+  "roleLooksFor": "platform:lib/flags.mjs",
+  "shellV3For": "platform:lib/flags.mjs",
+  "taskCloseoutMode": "platform:lib/flags.mjs",
+  "applyProxy": "llm:llm/proxy.mjs",
+  "makeProxyAgent": "llm:llm/proxy.mjs",
+  "resolveProxyUrl": "llm:llm/proxy.mjs",
+  "checkEmailCode": "identity:lib/email-code.mjs",
+  "CODE_MAX_ATTEMPTS": "identity:lib/email-code.mjs",
+  "CODE_RESEND_COOLDOWN_MS": "identity:lib/email-code.mjs",
+  "CODE_TTL_MS": "identity:lib/email-code.mjs",
+  "emailCodeRequired": "identity:lib/email-code.mjs",
+  "issueEmailCode": "identity:lib/email-code.mjs",
+  "isValidEmail": "identity:lib/email-code.mjs",
+  "normalizePurpose": "identity:lib/email-code.mjs",
+  "cancelJobsBySource": "jobs:lib/job-queue.mjs",
+  "deferJob": "jobs:lib/job-queue.mjs",
+  "enqueueJob": "jobs:lib/job-queue.mjs",
+  "getJob": "jobs:lib/job-queue.mjs",
+  "getQueuePosition": "jobs:lib/job-queue.mjs",
+  "initJobQueue": "jobs:lib/job-queue.mjs",
+  "registerJobHandler": "jobs:lib/job-queue.mjs",
+  "sweepFinishedJobs": "jobs:lib/job-queue.mjs",
+  "parseLLMJson": "llm:llm/json-utils.mjs",
+  "notify": "notify:services/notification.service.mjs",
+  "resolveLang": "notify:services/notification.service.mjs",
+  "serializeNotification": "notify:services/notification.service.mjs",
+  "getCloudHook": "platform:lib/cloud-hooks.mjs",
+  "registerCloudHook": "platform:lib/cloud-hooks.mjs",
+  "purgeRegisteredUserData": "store:lib/user-data-registry.mjs",
+  "registeredUserDataPurgers": "store:lib/user-data-registry.mjs",
+  "registerUserDataPurger": "store:lib/user-data-registry.mjs",
+  "startChangeListener": "store:lib/store-pg.mjs",
+  "stopChangeListener": "store:lib/store-pg.mjs",
+  "usePgStore": "store:lib/store-pg.mjs",
+  "writerModel": "store:lib/store-pg.mjs",
+  "DATA_DIR": "store:lib/data-dir.mjs",
+  "dataPath": "store:lib/data-dir.mjs",
+  "ENABLE_LLM": "http:http/config.mjs",
+  "ROLE": "http:http/config.mjs",
+  "RUNS_API": "http:http/config.mjs",
+  "RUNS_JOBS": "http:http/config.mjs",
+  "writerGateDecision": "http:http/config.mjs",
+  "getPool": "db:db/connection.mjs",
+  "BILLING_WEBHOOK_TOKEN_ENV": "identity:http/auth.mjs",
+  "billingWebhookHealth": "identity:http/auth.mjs",
+  "createAuthGuards": "identity:http/auth.mjs",
+  "requireBillingWebhook": "identity:http/auth.mjs",
+  "requireCallAgent": "identity:http/auth.mjs",
+  "requireCallCaller": "identity:http/auth.mjs",
+  "requireInternalCaller": "identity:http/auth.mjs",
+  "requireTalkCaller": "identity:http/auth.mjs",
+  "requireTalkInbound": "identity:http/auth.mjs",
+  "GMP_PACK_MAX_BYTES": "http:http/body.mjs",
+  "MAX_GMP_BYTES": "http:http/body.mjs",
+  "readBodyBuffer": "http:http/body.mjs",
+  "readBodyToTempFile": "http:http/body.mjs",
+  "readFormOrJsonBody": "http:http/body.mjs",
+  "readJsonBody": "http:http/body.mjs",
+  "getTask": "llm:llm/tasks.mjs",
+  "isSovereignMode": "llm:llm/tasks.mjs",
+  "registerTasks": "llm:llm/tasks.mjs",
+  "taskOwner": "llm:llm/tasks.mjs",
+  "activityHappened": "events:lib/live-bus.mjs",
+  "jobChanged": "events:lib/live-bus.mjs",
+  "noticeChanged": "events:lib/live-bus.mjs",
+  "deleteObject": "platform:lib/object-store.mjs",
+  "getObject": "platform:lib/object-store.mjs",
+  "isObjectStoreConfigured": "platform:lib/object-store.mjs",
+  "putObject": "platform:lib/object-store.mjs",
+  "a2aPushRateAllow": "http:http/rate-limit.mjs",
+  "emailCodeRateAllow": "http:http/rate-limit.mjs",
+  "oauthRateAllow": "http:http/rate-limit.mjs",
+  "oauthRegisterRateAllow": "http:http/rate-limit.mjs",
+  "personaRateAllow": "http:http/rate-limit.mjs",
+  "ttsAllow": "http:http/rate-limit.mjs",
+  "voiceTranscribeAllow": "http:http/rate-limit.mjs",
+  "watchCodeRateAllow": "http:http/rate-limit.mjs",
+  "watchPollRateAllow": "http:http/rate-limit.mjs",
+  "widgetTokenRateAllow": "http:http/rate-limit.mjs",
+  "clientIp": "http:http/request.mjs",
+  "clientKind": "http:http/request.mjs",
+  "createRouteContext": "http:http/route-context.mjs",
+  "createInviteRequired": "identity:http/registration-gate.mjs",
+  "INVITE_CODES": "identity:http/registration-gate.mjs",
+  "OPEN_REG_MAX_USERS": "identity:http/registration-gate.mjs",
+  "REQUIRE_INVITE": "identity:http/registration-gate.mjs",
+  "enqueueCompensation": "platform:lib/credential-compensator.mjs",
+  "startCompensator": "platform:lib/credential-compensator.mjs",
+  "stopCompensator": "platform:lib/credential-compensator.mjs",
+  "createSessionHelpers": "identity:http/session.mjs",
+  "DEVICE_TOKEN_TTL_SEC": "identity:http/session.mjs",
+  "sessionTtlSec": "identity:http/session.mjs",
+  "clearRefreshCookieHeader": "identity:http/refresh-cookie.mjs",
+  "deviceLabel": "identity:http/refresh-cookie.mjs",
+  "newRefreshToken": "identity:http/refresh-cookie.mjs",
+  "readRefreshCookie": "identity:http/refresh-cookie.mjs",
+  "REFRESH_TTL_MS": "identity:http/refresh-cookie.mjs",
+  "refreshCookieHeader": "identity:http/refresh-cookie.mjs",
+  "refreshTokenHash": "identity:http/refresh-cookie.mjs",
+  "isCloud": "platform:lib/edition.mjs",
+  "isOSS": "platform:lib/edition.mjs",
+  "canUnlinkIdentity": "identity:lib/oauth.mjs",
+  "resolveAccountDeletion": "identity:lib/oauth.mjs",
+  "resolveSocialLogin": "identity:lib/oauth.mjs",
+  "verifyAppleIdToken": "identity:lib/oauth.mjs",
+  "verifyGoogleIdToken": "identity:lib/oauth.mjs",
+  "closeRedisClient": "platform:lib/redis-client.mjs",
+  "getRedisClient": "platform:lib/redis-client.mjs",
+  "isRedisAvailable": "platform:lib/redis-client.mjs",
+  "deleteCredentialCache": "platform:lib/redis-credential-cache.mjs",
+  "readCredentialCache": "platform:lib/redis-credential-cache.mjs",
+  "updateCredentialCachePassword": "platform:lib/redis-credential-cache.mjs",
+  "writeCredentialCache": "platform:lib/redis-credential-cache.mjs",
+  "sendFeedbackReward": "comms:services/email.service.mjs",
+  "loginIpAllow": "identity:security/login-guard.mjs",
+  "passwordLoginLock": "identity:security/login-guard.mjs",
+  "recordMfaFailure": "identity:security/login-guard.mjs",
+  "recordPasswordFailure": "identity:security/login-guard.mjs",
+  "recordPasswordSuccess": "identity:security/login-guard.mjs",
+  "checkNewPassword": "identity:security/password-policy.mjs",
+  "activeSseConns": "http:http/sse.mjs",
+  "beginSSE": "http:http/sse.mjs",
+  "sendSSE": "http:http/sse.mjs",
+  "corsHeaders": "http:http/respond.mjs",
+  "sendInternalError": "http:http/respond.mjs",
+  "sendJson": "http:http/respond.mjs",
+  "sendText": "http:http/respond.mjs",
+  "sendVaultLocked": "http:http/respond.mjs",
+  "exchangeForOpenLink": "platform:lib/file-access.mjs",
+  "heldUploadName": "platform:lib/file-access.mjs",
+  "isPrivateUploadName": "platform:lib/file-access.mjs",
+  "signUploadsDeep": "platform:lib/file-access.mjs",
+  "signUploadUrl": "platform:lib/file-access.mjs",
+  "stripUploadSignature": "platform:lib/file-access.mjs",
+  "UPLOAD_PREFIX": "platform:lib/file-access.mjs",
+  "uploadNameFromPath": "platform:lib/file-access.mjs",
+  "verifyUploadSignature": "platform:lib/file-access.mjs",
+  "ensureUploadsDir": "http:http/uploads.mjs",
+  "isHtmlUpload": "http:http/uploads.mjs",
+  "redirectsToObjectStore": "http:http/uploads.mjs",
+  "sniffImageExt": "http:http/uploads.mjs",
+  "uploadMimeOf": "http:http/uploads.mjs",
+  "uploadResponseHeaders": "http:http/uploads.mjs",
+  "UPLOADS_DIR": "http:http/uploads.mjs",
+  "deleteUploadBlob": "platform:lib/upload-blobs.mjs",
+  "parseRange": "platform:lib/upload-blobs.mjs",
+  "readUploadBuffer": "platform:lib/upload-blobs.mjs",
+  "resolveUploadForServe": "platform:lib/upload-blobs.mjs",
+  "statUploadBlob": "platform:lib/upload-blobs.mjs",
+  "writeLocalUpload": "platform:lib/upload-blobs.mjs",
+  "writeUploadBlob": "platform:lib/upload-blobs.mjs",
+  "supportCreateAllow": "http:http/support-guard.mjs",
+  "supportVerifyAllow": "http:http/support-guard.mjs",
+  "unverifiedCapReached": "http:http/support-guard.mjs",
+  "scrubFields": "platform:memory/secret-scrub.mjs",
+  "scrubSecrets": "platform:memory/secret-scrub.mjs",
+  "subscribe": "events:services/user-events.service.mjs",
+  "wireUserEvents": "events:services/user-events.service.mjs",
+  "abortIdempotent": "platform:lib/idempotency.mjs",
+  "beginIdempotent": "platform:lib/idempotency.mjs",
+  "normalizeRequestId": "platform:lib/idempotency.mjs",
+  "settleIdempotent": "platform:lib/idempotency.mjs",
+  "findSensitiveSpans": "platform:lib/sensitive-spans.mjs",
+  "scrubSensitive": "platform:lib/sensitive-spans.mjs",
+  "isSmsAvailable": "comms:lib/sms/verify.mjs",
+  "maskIp": "identity:security/devices.mjs",
+  "issueRecoveryCodes": "identity:security/mfa.mjs",
+  "mfaMethods": "identity:security/mfa.mjs",
+  "mfaState": "identity:security/mfa.mjs",
+  "openTotpSecret": "identity:security/mfa.mjs",
+  "sealTotpSecret": "identity:security/mfa.mjs",
+  "totpAvailable": "identity:security/mfa.mjs",
+  "isSmsCountryAllowed": "identity:security/phone.mjs",
+  "maskPhone": "identity:security/phone.mjs",
+  "normalizePhone": "identity:security/phone.mjs",
+  "smsCountryOptions": "identity:security/phone.mjs",
+  "checkPhoneCode": "identity:security/phone-otp.mjs",
+  "phoneAttemptAllow": "identity:security/phone-otp.mjs",
+  "sendPhoneCode": "identity:security/phone-otp.mjs",
+  "PASSWORD_MIN_LENGTH": "identity:security/rules.mjs",
+  "TOTP_SETUP_TTL_MS": "identity:security/rules.mjs",
+  "USER_EVENTS_MAX": "identity:security/rules.mjs",
+  "USER_EVENTS_VISIBLE_MS": "identity:security/rules.mjs",
+  "generateTotpSecret": "identity:security/totp.mjs",
+  "otpauthUrl": "identity:security/totp.mjs",
+  "verifyTotp": "identity:security/totp.mjs",
+  "sendEmail": "comms:lib/email/client.mjs",
+  "isValidCron": "jobs:lib/cron-schedule.mjs",
+  "nextCronOccurrence": "jobs:lib/cron-schedule.mjs",
+  "nextRunAt": "jobs:lib/cron-schedule.mjs",
+  "agentBridge": "platform:lib/agent-bridge.mjs",
+  "bindAgentBridge": "platform:lib/agent-bridge.mjs",
+  "writeFileAtomic": "store:lib/fs-atomic.mjs",
+  "writeJsonAtomic": "store:lib/fs-atomic.mjs",
+  "readActiveUser": "platform:lib/redis-active-store.mjs",
+  "writeActiveUser": "platform:lib/redis-active-store.mjs",
+  "captureDedupKey": "platform:lib/dedup.mjs",
+  "captureText": "platform:lib/dedup.mjs",
+  "diceCoefficient": "platform:lib/dedup.mjs",
+  "factValuesConflict": "platform:lib/dedup.mjs",
+  "isNearDuplicate": "platform:lib/dedup.mjs",
+  "isSameFact": "platform:lib/dedup.mjs",
+  "normalizeForDedup": "platform:lib/dedup.mjs",
+  "numbersOrDatesDiffer": "platform:lib/dedup.mjs",
+  "currentRequestCountry": "identity:lib/request-user.mjs",
+  "currentUserId": "identity:lib/request-user.mjs",
+  "runAsUser": "identity:lib/request-user.mjs",
+  "setRequestCountry": "identity:lib/request-user.mjs",
+  "runWithRequestContext": "identity:lib/request-user.mjs",
+  "detectPlacesInText": "platform:lib/geo/cities.mjs",
+  "lookupPlace": "platform:lib/geo/cities.mjs",
+  "extractMarkdownTables": "platform:lib/markdown-html.mjs",
+  "markdownTitle": "platform:lib/markdown-html.mjs",
+  "markdownToHtml": "platform:lib/markdown-html.mjs",
+  "stripCardFences": "platform:lib/markdown-html.mjs",
+  "ADAPTER_NAME_RE": "llm:llm/twin.provider.mjs",
+  "twinEndpointConfig": "llm:llm/twin.provider.mjs",
+  "AnthropicProvider": "llm:llm/anthropic.provider.mjs",
+  "claudeFastLaneEnabled": "llm:llm/claude-fast.provider.mjs",
+  "ClaudeFastProvider": "llm:llm/claude-fast.provider.mjs",
+  "OpenAIEnhancedProvider": "llm:llm/openai-enhanced.provider.mjs",
+  "publicBaseHealth": "platform:lib/public-base.mjs",
+  "collapseIdOf": "notify:services/push-delivery.service.mjs",
+  "collectDesktopPending": "notify:services/push-delivery.service.mjs",
+  "enqueuePush": "notify:services/push-delivery.service.mjs",
+  "nextWorkWindow": "notify:services/push-delivery.service.mjs",
+  "registerPushWorkers": "notify:services/push-delivery.service.mjs",
+  "isExpoPushToken": "notify:services/expo-push.client.mjs",
+  "applyNotificationPrefsPatch": "notify:services/notification-prefs.mjs",
+  "quietHoursStatus": "notify:services/notification-prefs.mjs",
+  "resolveNotificationPrefs": "notify:services/notification-prefs.mjs",
+  "createRouter": "http:http/router.mjs",
+  "createRecurringScheduler": "jobs:jobs/recurring.mjs",
+  "schedulerEnabled": "jobs:jobs/recurring.mjs",
+  "createEmailCodeResponders": "http:http/email-code-responses.mjs",
+  "createImageProvider": "llm:llm/image.provider.mjs",
+  "IMAGE_COST_USD": "llm:llm/image.provider.mjs",
+  "IMAGE_MODEL_EDIT": "llm:llm/image.provider.mjs",
+  "IMAGE_MODEL_GENERATE": "llm:llm/image.provider.mjs",
+  "imageBlockFromBuffer": "llm:llm/image-blocks.mjs",
+  "appendActivity": "events:lib/live-contract.mjs",
+  "DELIVERABLE_PHASES": "events:lib/live-contract.mjs",
+  "makeActivity": "events:lib/live-contract.mjs",
+  "normalizeDeliverableKind": "events:lib/live-contract.mjs",
+  "normalizeFailReason": "events:lib/live-contract.mjs",
+  "normalizeJobPhase": "events:lib/live-contract.mjs",
+  "normalizeProgress": "events:lib/live-contract.mjs",
+  "PAGE_CHECK_STATUSES": "events:lib/live-contract.mjs",
+  "RENDITION_ROLES": "events:lib/live-contract.mjs",
+  "RETENTION_CLASSES": "events:lib/live-contract.mjs",
+  "withStalled": "events:lib/live-contract.mjs",
+  "hasContentCredentials": "platform:lib/media-probe.mjs",
+  "probeImageSize": "platform:lib/media-probe.mjs",
+  "probePdfPages": "platform:lib/media-probe.mjs",
+  "sentenceCaseTitle": "platform:lib/title-case.mjs",
+  "maybeRunShadow": "llm:llm/shadow.mjs",
+  "isDeepLaneConfigured": "llm:llm/lanes.mjs",
+  "isWebUrl": "platform:lib/safe-link.mjs",
+  "cellValue": "platform:lib/xlsx-writer.mjs",
+  "writeCsv": "platform:lib/xlsx-writer.mjs",
+  "writeXlsx": "platform:lib/xlsx-writer.mjs",
+  "appendAnalyticsEvent": "platform:lib/analytics-store.mjs",
+  "createLLMProvider": "llm:llm/provider.mjs",
+  "parseRobots": "platform:lib/robots.mjs",
+  "robotsVerdict": "platform:lib/robots.mjs",
+  "runSerial": "platform:lib/user-serial.mjs",
+  "classifyFailure": "platform:lib/failure-reason.mjs",
+  "failureReason": "platform:lib/failure-reason.mjs",
+  "errorForLog": "platform:lib/log-snippet.mjs",
+  "logSnippet": "platform:lib/log-snippet.mjs",
+  "AccountBannedError": "identity:identity/ban.mjs",
+  "BAN_APPEAL_COOLDOWN_DAYS": "identity:identity/ban.mjs",
+  "BAN_DURATION_DAYS": "identity:identity/ban.mjs",
+  "BAN_NOTE_MAX": "identity:identity/ban.mjs",
+  "BAN_REASONS": "identity:identity/ban.mjs",
+  "assertNotBanned": "identity:identity/ban.mjs",
+  "banPublicView": "identity:identity/ban.mjs",
+  "banRecord": "identity:identity/ban.mjs",
+  "bannedBody": "identity:identity/ban.mjs",
+  "canonicalEmail": "identity:identity/ban.mjs",
+  "findBannedByEmail": "identity:identity/ban.mjs",
+  "isAccountBannedError": "identity:identity/ban.mjs",
+  "isBanned": "identity:identity/ban.mjs"
+ }
+}
