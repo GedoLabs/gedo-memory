@@ -1,6 +1,6 @@
 {
   "name": "gedo-memory",
-  "source_commit": "4dcc96ac88c2ee124ac0f9986bef28f2a25f045a",
+  "source_commit": "193281ee890c275af46b3350c52f0aa13f3ad635",
   "files": [
     ".github/ISSUE_TEMPLATE/config.yml",
     ".github/workflows/ci.yml",

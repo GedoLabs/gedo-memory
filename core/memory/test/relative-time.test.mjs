@@ -13,6 +13,7 @@ import { createRealTestHost } from './helpers/real-host.mjs';
 import { unbindHost } from '../src/_host/binding.mjs';
 import { createRoutes } from '../routes.mjs';
 import { createApi } from '../api.mjs';
+import * as Mem from '../src/memory/memory-file.service.mjs';
 
 const NOW = new Date('2026-11-28T00:00:00Z');
 let n = 0;
@@ -210,5 +211,42 @@ describe('GET /v1/me/episodes 带 event_time_inferred（现算、不写回碎片
     expect(byText(await get(u, '?lang=zh'), daer).event_time_inferred.basis).toEqual(['你 1990 年出生；中国大陆一般 18 岁上大学']);
     api['capture.write']({ userId: u, type: 'important_info', contentRaw: '2009 年考上了厦门大学', writeOrigin: 'test' });
     expect(byText(await get(u, '?lang=zh'), daer).event_time_inferred).toEqual(expect.objectContaining({ value: '2010-09', basis: ['你说 2009 年上大学'] }));
+  });
+});
+
+describe('GET /v1/me/episodes 带 with_totals=1（记忆首页只取条数和最近几条）', () => {
+  let t; let routes; let api;
+  beforeAll(async () => { t = await createRealTestHost(); routes = createRoutes(t.host); api = createApi(t.host); });
+  afterAll(() => { unbindHost(); t?.cleanup(); });
+  const call = async (userId, qs = '') => {
+    const path = `/v1/me/episodes${qs}`;
+    const r = routes.find((x) => x.method === 'GET' && x.path === '/v1/me/episodes');
+    let out = '';
+    const req = Object.assign(Readable.from([]), { method: 'GET', url: path, headers: {} });
+    const res = { req, writeHead() {}, setHeader() {}, end(x) { out += x ?? ''; }, write(x) { out += x; } };
+    await r.handler(req, res, { u: new URL(path, 'http://local'), params: {}, user: { id: userId, email: `${userId}@example.com` } });
+    return JSON.parse(out);
+  };
+
+  it('不带参数回包只有 items；带上多回条数：不受 limit 截断，current 不算被取代的，筛选口径跟清单走', async () => {
+    const u = 'totals-route';
+    const texts = ['周一去银行办了一张新卡', '周二开始跟教练学自由泳', '周三搬进了城东的新家', '周四和大学同学吃了一顿火锅'];
+    for (const contentRaw of texts) api['capture.write']({ userId: u, type: 'important_info', contentRaw, writeOrigin: 'test' });
+    const all = (await call(u)).items;
+    expect(all).toHaveLength(4);
+    const idOf = (text) => all.find((i) => i.content_raw === text).id;
+    Mem.setEpisodeFlag(u, idOf(texts[0]), { status: 'superseded' }, { actor: 'user' });
+    Mem.setEpisodeFlag(u, idOf(texts[1]), { ai_excluded: true }, { actor: 'user' });
+
+    const plain = await call(u, '?limit=2');
+    expect(Object.keys(plain)).toEqual(['items']);
+    expect(plain.items).toHaveLength(2);
+
+    const withTotals = await call(u, '?limit=2&with_totals=1');
+    expect(withTotals.items.map((i) => i.id)).toEqual(plain.items.map((i) => i.id));
+    expect(withTotals.totals).toEqual({ all: 4, current: 3 });
+
+    expect((await call(u, '?with_totals=1&includeExcluded=false')).totals).toEqual({ all: 3, current: 2 });
+    expect(Object.keys(await call(u, '?with_totals=true'))).toEqual(['items']);
   });
 });

@@ -22,4 +22,4 @@ If you fork the project, give your fork a name of its own and say it's based on 
 
 ## Asking
 
-To ask for permission or report misuse, [contact us](https://gedolabs.com/contact/).
+To ask for permission or report misuse, [contact us](https://gedo.ai/support).

@@ -183,6 +183,17 @@ export function createMeRoutes(ctx) {
       let inferred = {};
       try { inferred = relativeTimesFor(user.id, { lang: u.searchParams.get('lang') }); } catch { inferred = {}; }
       const items = listed.map((ep) => (inferred[ep.id] ? { ...ep, event_time_inferred: inferred[ep.id] } : ep));
+      // 记忆首页只要「一共几条 + 最近几条」，不该为此拉整份清单（12-11 页面加载与切换性能，第 13 步）：
+      // 带 with_totals=1 时多回一份条数——筛选口径和这份清单一样，只是不受 limit 截断；
+      // all 是浏览面看得到的全部，current 不算已被取代的（首页「现在记着多少」用的那个数）。
+      // 不带这个参数时回包和原来一样（旧客户端、金样都不受影响）。
+      if (u.searchParams.get('with_totals') === '1') {
+        const every = MemoryFileService.listEpisodes(user.id, {
+          limit: 100000, includeExcluded, dimension, sourceId, origin, includeSuperseded: true,
+        });
+        const totals = { all: every.length, current: every.filter((ep) => ep.status !== 'superseded').length };
+        return sendJson(res, 200, { items, totals }, corsHeaders());
+      }
       return sendJson(res, 200, { items }, corsHeaders());
     },
   },

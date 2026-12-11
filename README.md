@@ -68,7 +68,7 @@ Most code comments are in Chinese. Questions in English are welcome.
 
 ## License
 
-The engine (`core/memory`) and the kernel (`core/kernel`) are licensed under the [GNU Affero General Public License v3.0 only](LICENSE). If you run a modified version as a network service, the AGPL requires you to offer its source to the people who use it. For a commercial license without these terms, [contact us](https://gedolabs.com/contact/).
+The engine (`core/memory`) and the kernel (`core/kernel`) are licensed under the [GNU Affero General Public License v3.0 only](LICENSE). If you run a modified version as a network service, the AGPL requires you to offer its source to the people who use it. For a commercial license without these terms, [contact us](https://gedo.ai/support).
 
 The Gedo Memory Pack specification (`specs/gmp`) is licensed under the [Apache License 2.0](specs/gmp/LICENSE).
 
