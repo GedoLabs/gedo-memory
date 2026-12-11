@@ -1,0 +1,31 @@
+name: Sync pull request
+
+# Updates from the source repository arrive on the sync/next branch. This opens a pull request
+# for them if one isn't already open. CI runs on the branch push itself.
+
+on:
+  push:
+    branches: ['sync/**']
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  open:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Open a pull request if none is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          open=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq 'length')
+          if [ "$open" != "0" ]; then
+            echo "A pull request for $BRANCH is already open; the push updated it."
+            exit 0
+          fi
+          gh pr create -R "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "Sync from source ($(date -u +%Y-%m-%d))" \
+            --body "Changes exported from the source repository. CI runs on the branch; merge when it's green."
