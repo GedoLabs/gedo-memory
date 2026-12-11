@@ -2,7 +2,7 @@
 
 ## Agent Memory Leaderboard, Cycle 2
 
-In the second Agent Memory Challenge, organized by the China Society of Image and Graphics (CSIG), Gedo Memory placed **3rd on the [AML Commercial Products leaderboard for Text Memory](https://agentmemories.ai/leaderboard/industry/textual?board=commercial&lang=en), with an overall score of 62.28**, and 5th on the [Closed-Source Methods leaderboard](https://agentmemories.ai/leaderboard/industry/textual?lang=en). Results were announced on November 19, 2026. The cycle published 292 valid leaderboard records; the text track covers more than 6,000 evaluation instances.
+In the second Agent Memory Challenge, organized by the China Society of Image and Graphics (CSIG), Gedo Memory placed **3rd on the [AML Commercial Products leaderboard for Text Memory](https://agentmemories.ai/leaderboard/industry/textual?board=commercial&lang=en), with an overall score of 62.28**, and 5th on the [Closed-Source Methods leaderboard](https://agentmemories.ai/leaderboard/industry/textual?lang=en). Results were announced on November 19, 2026. On the Closed-Source leaderboard, Gedo Memory received **third prize** in the Text Memory track, awarded at the CSIG Challenge finals on December 5, 2026. The cycle published 292 valid leaderboard records; the text track covers more than 6,000 evaluation instances.
 
 | Capability | Gedo Memory | Rank (commercial) | Top score |
 |---|---|---|---|

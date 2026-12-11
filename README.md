@@ -1,8 +1,12 @@
 # Gedo Memory
 
+English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+
 Gedo Memory is a memory layer designed to remember your life. It is the memory engine behind [Gedo](https://gedo.ai), released here as a service you can run on your own machine.
 
 It keeps what you said verbatim, extracts dated facts that point back to their source, and lets any AI you connect recall them through one HTTP API. Your memory exports to an open format, the Gedo Memory Pack (`.gmp`), so it can leave with you.
+
+With an overall score of 62.28, Gedo Memory received third prize on the Closed-Source leaderboard of the Text Memory track in Cycle 2 of the Agent Memory Leaderboard (AML), announced and awarded at the finals of the China Society of Image and Graphics (CSIG) challenge on December 5, 2026. [Benchmarks](docs/benchmarks.md) explains what that result measures.
 
 ## What's in this repository
 
@@ -12,7 +16,7 @@ It keeps what you said verbatim, extracts dated facts that point back to their s
 | [`core/kernel`](core/kernel) | The runtime it runs on: storage, auth, model routing, jobs | AGPL-3.0-only |
 | [`specs/gmp`](specs/gmp) | The `.gmp` format specification and its JSON Schemas | Apache-2.0 |
 
-This isn't the Gedo app. Chat, the digital persona, tasks, connectors, the clients and Gedo World aren't part of this release. Gedo itself stays a hosted service at [gedo.ai](https://gedo.ai).
+This isn't the Gedo app. Chat, avatars, tasks, connectors, the clients and Gedo World aren't part of this release. Gedo itself stays a hosted service at [gedo.ai](https://gedo.ai).
 
 ## How it works
 
