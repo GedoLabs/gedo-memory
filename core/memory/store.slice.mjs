@@ -10,7 +10,7 @@
  * 由 src/memory/store/ 的 MemoryStore 实现管，见 manifest.ownStorage。
  */
 // 切片只 import 引擎自己（同包 src/ 下的引擎文件与纯函数适配器），全都在模块顶层不碰宿主——manifest.mjs 静态引这个文件。
-import { normalizeEvidence, normalizeTags, keepMachineTags } from './src/memory/types.mjs';
+import { episodeFingerprint, normalizeEvidence, normalizeTags, keepMachineTags } from './src/memory/types.mjs';
 import { tieredWriteEnabled } from './src/memory/tiering.mjs';
 import { LIFE_DIMENSIONS } from './src/lib/constants.mjs';
 import { nowIso, randomId } from './src/lib/crypto.mjs';
@@ -210,6 +210,33 @@ function normalizeEntity(e) {
   return e;
 }
 
+// ── 删掉的记忆，候选里不留正文（12-15）────────────────────────────────────────
+// 旧 lib/store.mjs 也用这三个（同 applyEntityCardShape 的做法）：两边一份口径，换装前后的行互相认得。
+
+/** 删掉以后还挡多久同一句话（与 findDuplicateCapture 的缺省 withinDays 同值）。 */
+export const SCRUBBED_DEDUP_DAYS = 7;
+
+/** 候选的去重指纹：带服务端密钥的 HMAC（同遗忘名单），不能拿候选句子去比出「这个人记过这句」。没有正文回 null。 */
+export function captureFingerprint(kind, payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (!normalizeForDedup(captureText(kind, p))) return null;
+  return episodeFingerprint('capture', captureDedupKey(kind, p));
+}
+
+/**
+ * 把一条候选清成「只剩指纹」要写的字段：正文、证据摘录、要取代的旧条原文、来源名都去掉。
+ * 已经过了 7 天的连指纹也不留（没用了）。id、状态、时间与各种 id 留着——撤销状态与计数要用。
+ */
+export function scrubbedCaptureFields(c, { decidedAt = c.decided_at, now = Date.now() } = {}) {
+  const fresh = now - (Date.parse(decidedAt || c.created_at || '') || 0) < SCRUBBED_DEDUP_DAYS * DAY_MS;
+  return {
+    payload: {}, evidence: [], supersede_targets: [],
+    ...(c.gate ? { gate: null } : {}),
+    content_fp: fresh ? (c.content_fp || captureFingerprint(c.kind, c.payload)) : null,
+    scrubbed_at: c.scrubbed_at || new Date(now).toISOString(),
+  };
+}
+
 /** 行（副本）去掉 id 后整行写回：col.update 是浅合并，整行给出就是「改成这样」。 */
 function rest(row) {
   const { id: _id, ...fields } = row;
@@ -243,6 +270,8 @@ export function methods(s) {
         const when = new Date(c.decided_at || c.created_at || 0).getTime();
         if (when < cutoff) continue; // stale dismissal — allow resurface
       }
+      // 正文清掉了的（记忆已删）：只认指纹，不比字面
+      if (c.scrubbed_at) { if (c.content_fp && c.content_fp === captureFingerprint(kind, payload)) return c; continue; }
       if (captureDedupKey(c.kind, c.payload || {}) === key) return c;
       // 近重复还要值相同（ASSESSMENT P2）
       if (!nearest && isSameFact(captureText(c.kind, c.payload || {}), text)) nearest = c;
@@ -447,14 +476,34 @@ export function methods(s) {
       return changed;
     },
 
-    /** 旧 store.mjs:9808。删了一条情节：由它落下的候选（已收下 / 已确认 / 暂存）一并标成 status（缺省 undone）。返回改了几条。 */
+    /** 旧 store.mjs:9808。删了一条情节：由它落下的候选（已收下 / 已确认 / 暂存）一并标成 status（缺省 undone），正文清掉、只留指纹。返回改了几条。 */
     markCapturesForEpisode(userId, episodeId, status = 'undone') {
       if (!episodeId) return 0;
       let n = 0;
       for (const c of caps().all()) {
         if (c.user_id !== userId || c.episode_id !== episodeId) continue;
         if (!['saved', 'confirmed', 'provisional'].includes(c.status)) continue;
-        caps().update(c.id, { status, decided_at: nowIso() });
+        const decidedAt = nowIso();
+        caps().update(c.id, { status, decided_at: decidedAt, ...scrubbedCaptureFields(c, { decidedAt }) });
+        n += 1;
+      }
+      return n;
+    },
+
+    /**
+     * 存量清理（夜间任务）：碎片已经删了、正文还留着的候选，清成只剩指纹；过了 7 天的指纹也去掉。
+     * isGone(episodeId)＝这条碎片确实删了。待确认的不碰。返回改了几条。
+     */
+    scrubDeletedCaptures(userId, isGone) {
+      let n = 0;
+      for (const c of caps().all((x) => x.user_id === userId && x.episode_id && x.status !== 'pending')) {
+        if (c.scrubbed_at) {
+          if (c.content_fp && !scrubbedCaptureFields(c).content_fp) { caps().update(c.id, { content_fp: null }); n += 1; }
+          continue;
+        }
+        if (c.status !== 'undone' && !isGone(c.episode_id)) continue;
+        const live = ['saved', 'confirmed', 'provisional'].includes(c.status);
+        caps().update(c.id, { ...(live ? { status: 'undone' } : {}), ...scrubbedCaptureFields(c) });
         n += 1;
       }
       return n;

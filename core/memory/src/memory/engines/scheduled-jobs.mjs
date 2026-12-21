@@ -16,7 +16,7 @@
  * Best-effort per user: one user's failure never blocks the rest.
  */
 
-import { Store } from '../../lib/store.mjs';
+import { Store, withStoreCache } from '../../lib/store.mjs';
 import { consolidate, consolidateWeekly, consolidateQuarterly } from '../consolidation.service.mjs';
 import { computeIdentity } from './identity-engine.mjs';
 import { computeDimensionAssessment } from './dimension-engine.mjs';
@@ -29,15 +29,32 @@ import { runOrganizeForUser } from '../organize.service.mjs';
 import { runTierMaintenanceForUser, tierSweepEnabled } from '../tier-maintenance.mjs';
 import { unlockedUsers } from '../../lib/vault-jobs.mjs';
 import { finalizeForgets } from '../forget-request.mjs';
+import { scrubDeletedCapturesForUser } from '../capture.mjs';
 import { collectDecisionCandidates } from '../inbox.service.mjs';
 import { runGuessNight } from '../guess-night.mjs';
 import { runAnnotationBackfill, annotateBackfillEnabled, DEFAULT_MAX_CALLS as ANNOTATE_MAX_CALLS } from '../annotation-backfill.mjs';
 import { runRollups, rollupsEnabled, DEFAULT_MAX_CALLS as ROLLUP_MAX_CALLS } from '../rollups.mjs';
+// 夜里替每个人跑的模型调用在路由出口记在那个人名下（只管记账，不以他的身份调；统计计划第 4 步）
+import { withUsageUser } from '../../lib/usage-user.mjs';
 
 const store = Store();
 
 // Identity refinement uses the strong chat model; honour the global LLM switch.
 const llmEnabled = () => process.env.ENABLE_LLM !== 'false';
+
+// 对全体账号的同步循环（12-16）：一个 withStoreCache 里跑完、每人之间让出主线程。
+// 不在请求里时 readStore() 每次都新建视图，碰到候选表就整张深拷贝（生产 1.4 万行 / 18 MB）——listCaptures 一次拷两遍，
+// 对 490 个人循环就是上千遍，同步跑完前主线程一直占着：12-14～12-16 每天 03:00Z 起健康检查连续超时、接口全 504。
+// 缓存里视图共用一份，读不再重拷（中途有写，下一次读按代际重拷，与请求里同一套语义）；每人之间让一下，请求和健康检查插得进来。
+// 12-19：分级维护（每人 listCaptures 两遍）与整理批次也走这里——那两段当时还是裸 for，03:20Z 起主线程一卡四五十秒，
+// 运营台「后端连通」每天 11:2x（北京时间）一封故障一封恢复。fn 可以是异步的：等它做完再到下一个人。
+// 要钥匙的那一步（unlockedUsers）在进缓存之前做完：缓存的视图是要到钥匙之后拷的。
+const yieldLoop = () => new Promise((resolve) => setImmediate(resolve));
+export async function forEachUserYielding(users, fn) {
+  await withStoreCache(async () => {
+    for (const u of users) { await fn(u); await yieldLoop(); }
+  });
+}
 
 function activeUsers() {
   return (store.listAllUsers?.() ?? []).filter(u => u && u.id);
@@ -72,19 +89,27 @@ export async function runNightlyForAll() {
   // 对话里说「忘掉」的（B5）：撤销窗口过了的这时真删。不调模型，所以**每个人都跑**——不看 AI 处理同意、不按活跃度降频：
   // 挂在 memory-nightly 的名单上，没给同意或不活跃的人被忘掉的记忆就会永远只藏不删。排在复盘与巩固之前
   let forgotten = 0;
-  for (const u of allUsers) {
+  await forEachUserYielding(allUsers, (u) => {
     try { forgotten += finalizeForgets(u.id).deleted; }
     catch (e) { console.error(`[memory-cron] forget-finalize ${u.id}:`, e?.message); }
-  }
+  });
   if (forgotten) console.log(`[memory-cron] forget-finalize: ${forgotten} memory(ies) deleted`);
+
+  // 删掉的记忆在候选表里的正文（12-15）：新删的当场就清，这里清以前留下的，并去掉过了 7 天的指纹。同样每个人都跑、不调模型
+  let scrubbed = 0;
+  await forEachUserYielding(allUsers, (u) => {
+    try { scrubbed += scrubDeletedCapturesForUser({ store, userId: u.id }); }
+    catch (e) { console.error(`[memory-cron] capture-scrub ${u.id}:`, e?.message); }
+  });
+  if (scrubbed) console.log(`[memory-cron] capture-scrub: ${scrubbed} capture(s) scrubbed`);
 
   // 收拢决定（MEMORY_LIFE_REDESIGN_2026-11 §4.2 第 5 条，11-26）：类型为决定的碎片 → 待确认里的「决定」候选，收下才写。
   // 不调模型（不看 AI 处理同意）；要读正文，所以只给已经解锁着的人跑（同补嵌），上锁的人回来解锁后的那一晚补上
   let decisionsProposed = 0;
-  for (const u of await unlockedUsers(allUsers, 'dream', { jobId: 'decision-collect', acquire: false })) {
+  await forEachUserYielding(await unlockedUsers(allUsers, 'dream', { jobId: 'decision-collect', acquire: false }), (u) => {
     try { decisionsProposed += collectDecisionCandidates(u.id).proposed; }
     catch (e) { console.error(`[memory-cron] decision-collect ${u.id}:`, e?.message); }
-  }
+  });
   if (decisionsProposed) console.log(`[memory-cron] decision-collect: ${decisionsProposed} candidate(s)`);
 
   // 存量元数据回填（MEMORY_LIFE_REDESIGN_2026-11 §8 M2、§10 第 4 件）：没有性质的记忆补上性质、主语、地点，自动落、标「整理的」、可撤。
@@ -122,7 +147,7 @@ export async function runNightlyForAll() {
   let reviewed = { segments: 0, windows: 0, candidates: 0, saved: 0 };
   for (const u of reviewUsers) {
     try {
-      const t = await runReviewSweepForUser(u.id);
+      const t = await withUsageUser(u.id, () => runReviewSweepForUser(u.id));
       reviewed = {
         segments: reviewed.segments + t.segments, windows: reviewed.windows + t.windows,
         candidates: reviewed.candidates + t.candidates, saved: reviewed.saved + t.saved,
@@ -138,10 +163,10 @@ export async function runNightlyForAll() {
   console.log(`[memory-cron] nightly: ${users.length}/${allUsers.length} user(s)`);
 
   for (const u of users) {
-    try { await consolidate(u.id, { level: 'nightly' }); }
+    try { await withUsageUser(u.id, () => consolidate(u.id, { level: 'nightly' })); }
     catch (e) { console.error(`[memory-cron] nightly ${u.id}:`, e?.message); }
     // 图鉴卡面 AI 总结兜底补齐（指纹未变的卡零成本跳过）
-    try { await sweepEntitySummaries(u.id); }
+    try { await withUsageUser(u.id, () => sweepEntitySummaries(u.id)); }
     catch (e) { console.error(`[memory-cron] entity-summary ${u.id}:`, e?.message); }
   }
 
@@ -149,31 +174,33 @@ export async function runNightlyForAll() {
   // 层与显著度先重算、用则确认先转正，整理批次（冷层老化的归档提议）看的就是今晚的新分级。
   if (tierSweepEnabled()) {
     let tiered = { users: 0, promoted: 0, changed: 0 };
-    for (const u of await unlockedUsers(listUsersForJob('memory-tiers', { users: allUsers }), 'dream', { jobId: 'memory-tiers' })) {
+    const tierUsers = await unlockedUsers(listUsersForJob('memory-tiers', { users: allUsers }), 'dream', { jobId: 'memory-tiers' });
+    await forEachUserYielding(tierUsers, async (u) => {
       try {
         const r = await runTierMaintenanceForUser(u.id);
         if (r.writes) tiered = { users: tiered.users + 1, promoted: tiered.promoted + (r.promoted || 0), changed: tiered.changed + (r.tier_changed || 0) };
       } catch (e) { console.error(`[memory-cron] tiers ${u.id}:`, e?.message); }
-    }
+    });
     if (tiered.users) console.log(`[memory-cron] tiers: ${tiered.promoted} use-confirmed, ${tiered.changed} re-tiered for ${tiered.users} user(s)`);
   }
 
   // 整理批次：排在巩固之后——当晚新折进来的
   // 也一起看。零成本档（不调模型），只写待确认候选，不直改记忆；节律见 JOB_POLICY 'memory-organize'。
   let organized = { users: 0, items: 0 };
-  for (const u of await unlockedUsers(listUsersForJob('memory-organize', { users: allUsers }), 'dream', { jobId: 'memory-organize' })) {
+  const organizeUsers = await unlockedUsers(listUsersForJob('memory-organize', { users: allUsers }), 'dream', { jobId: 'memory-organize' });
+  await forEachUserYielding(organizeUsers, (u) => {
     try {
       const r = runOrganizeForUser(u.id);
       if (r.created) organized = { users: organized.users + 1, items: organized.items + r.created };
     } catch (e) { console.error(`[memory-cron] organize ${u.id}:`, e?.message); }
-  }
+  });
   if (organized.items) console.log(`[memory-cron] organize: ${organized.items} suggestion(s) for ${organized.users} user(s)`);
 
   // 夜里读懂·导入后的第一晚（MEMORY_UNDERSTANDING_LOOP §4.5，P1b）：上一次读懂以后导入完的资料，今晚读那几包；
   // 同一趟里关了「让 Gedo 推测」的人把存下的推测删掉（11-27 定）。开关 MEMORY_GUESS 不是 on 时只做删的那一半。
   let understood = { users: 0, calls: 0 };
   for (const u of users) {
-    const r = await runGuessNight(u.id, { trigger: 'import' });
+    const r = await withUsageUser(u.id, () => runGuessNight(u.id, { trigger: 'import' }));
     if (r.ran && r.calls) understood = { users: understood.users + 1, calls: understood.calls + r.calls };
   }
   if (understood.users) console.log(`[memory-cron] understand (import): ${understood.calls} call(s) for ${understood.users} user(s)`);
@@ -197,7 +224,7 @@ async function runCatchupForReturners() {
   // 拿不到钥匙的人标记不清，明晚再试
   for (const u of await unlockedUsers(pending, 'dream', { jobId: 'memory-catchup' })) {
     try {
-      await runWeeklyForUser(u.id, 'catchup');
+      await withUsageUser(u.id, () => runWeeklyForUser(u.id, 'catchup'));
       done.push(u.id);
     } catch (e) { console.error(`[memory-cron] catchup ${u.id}:`, e?.message); }
   }
@@ -226,7 +253,7 @@ export async function runWeeklyForAll() {
   const users = await unlockedUsers(listUsersForJob('memory-weekly'), 'dream', { jobId: 'memory-weekly' });
   console.log(`[memory-cron] weekly: ${users.length} user(s)`);
   for (const u of users) {
-    try { await runWeeklyForUser(u.id); }
+    try { await withUsageUser(u.id, () => runWeeklyForUser(u.id)); }
     catch (e) { console.error(`[memory-cron] weekly ${u.id}:`, e?.message); }
   }
 }
@@ -235,7 +262,7 @@ export async function runQuarterlyForAll() {
   const users = await unlockedUsers(listUsersForJob('memory-quarterly'), 'dream', { jobId: 'memory-quarterly' });
   console.log(`[memory-cron] quarterly: ${users.length} user(s)`);
   for (const u of users) {
-    try { await consolidateQuarterly(u.id); }
+    try { await withUsageUser(u.id, () => consolidateQuarterly(u.id)); }
     catch (e) { console.error(`[memory-cron] quarterly ${u.id}:`, e?.message); }
   }
 }

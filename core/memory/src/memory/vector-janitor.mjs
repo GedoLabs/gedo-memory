@@ -134,7 +134,7 @@ export async function reconcileUserVectors(userId, { budget = DEFAULT_EMBED_BUDG
         remaining -= 1;
       }
       if (!window.length) continue;
-      const vecs = await Promise.all(window.map(j => embedText(chunks[j].text)));
+      const vecs = await Promise.all(window.map(j => embedText(chunks[j].text, { owner: userId })));
       let got = 0;
       vecs.forEach((v, k) => {
         if (Array.isArray(v) && v.length) { chunks[window[k]].embedding = v; chunks[window[k]].embedding_model = info?.model || null; touched++; got++; }

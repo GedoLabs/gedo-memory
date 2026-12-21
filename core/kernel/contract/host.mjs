@@ -45,7 +45,15 @@ export const HOST_OPTIONAL_KEYS = Object.freeze(['ports']);
  * host.kernel 的键 = 内核子模块（§2.1）。第 0 轮只定形状；第 1 轮内核搬入后由组合根给真实现，测试台给假的。
  *   store    本模块作用域的 store：只有本模块 store.slice.mjs 的 methods，外加 col(name) 只认自己声明的集合
  *   llm      { complete(task, input, opts), stream(task, { system, messages, tools, toolChoice }, { signal }) → AsyncIterable<{ type: 'text' | 'thinking' | 'tool_use' | 'stop', … }>,
- *              embed(texts), registerKeyProvider(fn), proxyFetchFor({ explicitEnvVar, baseURL, label }) → fetch | null }
+ *              embed(texts), registerKeyProvider(fn), proxyFetchFor({ explicitEnvVar, baseURL, label }) → fetch | null,
+ *              registerUsageLedger(sink), withUsageAttribution({ userId, feature }, fn),
+ *              meter({ kind, provider?, model?, quantity, unit, costUsd?, estimated?, userId?, feature? }) → boolean（模型以外的出站花费：
+ *                kind ∈ stt / tts / transport / carrier / search / browser / image，交同一个 sink，只记成本不记点；
+ *                kind 'llm' + tokens { input, output, cacheRead? }＝不经 router 的模型调用，交 router 同形的 token 行），
+ *              meterEmbedding({ provider, model, texts, usage?, local?, userId?, feature? }) → boolean（不经 router 的嵌入端点一次请求一行，
+ *                没回用量按字数估；只记成本不记点；router.embed 自己记） }（路由出口的用量账，llm/ledger.mjs；complete / stream 的 opts 另认
+ *              attribution（这一次记在谁、哪一项名下）与 ledger: 'caller'（成本行要留在调用方那一行的少数调用：路由不交 sink）。
+ *              同一次调用不记两遍：自己记点的调用方那一行带 account 的 costAtRouter，只留功能名和点数）
  *              —— 任务名须在 llm-tasks.mjs 登记（运行时的 runtime.turn / runtime.turn.voice / runtime.turn.work）；
  *              request 另认 systemText 与 user 消息上的 turnContext（跨回合缓存）；stream 的第三参另认 activity / thinkingBlocks（多发 { type: 'activity' } / { type: 'thinking_block', block }），
  *              强制 toolChoice 被软化时 stop 带 softened: true 与 softenedRequested（core/kernel/llm/stream.mjs 头注释）

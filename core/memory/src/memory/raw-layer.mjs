@@ -456,7 +456,7 @@ export async function reindexRawPairs(userId, { dryRun = false, batch = 64 } = {
   if (dryRun) return out;
   for (let i = 0; i < todo.length; i += batch) {
     const slice = todo.slice(i, i + batch);
-    const vecs = await embedTextBatch(slice.map((x) => x.text));
+    const vecs = await embedTextBatch(slice.map((x) => x.text), { owner: userId });
     const entries = [];
     slice.forEach((x, k) => { if (vecs[k]) entries.push({ id: x.key, vector: vecs[k], meta: { ...embeddingMeta(x.text, vecs[k]), source_hash: x.hash } }); });
     if (entries.length) out.stored += pairVectors.save(userId, entries);
@@ -588,7 +588,7 @@ export async function ingestTurnRaw(userId, {
       })();
       const texts = fresh.map((e) => e.content_raw);
       if (pairDoc) texts.push(pairDoc.text);
-      const vecs = await embedTextBatch(texts);
+      const vecs = await embedTextBatch(texts, { owner: userId });
       const entries = [];
       fresh.forEach((e, i) => {
         if (vecs[i]) entries.push({ id: e.id, vector: vecs[i], meta: embeddingMeta(e.content_raw, vecs[i]) });
@@ -688,7 +688,7 @@ export async function embedRawForSource(userId, sourceId, { batch = 32 } = {}) {
   const todo = mine.filter((e) => !have.has(e.id));
   for (let i = 0; i < todo.length; i += batch) {
     const slice = todo.slice(i, i + batch);
-    const vecs = await embedTextBatch(slice.map((e) => e.content_raw));
+    const vecs = await embedTextBatch(slice.map((e) => e.content_raw), { owner: userId });
     if (!vecs.some(Boolean)) return done;
     const still = new Set(listRawEntries(userId, { includeHidden: true }).map((e) => e.id));
     done.entries += vectors.save(userId, slice.map((e, k) => (vecs[k] && still.has(e.id)
@@ -700,7 +700,7 @@ export async function embedRawForSource(userId, sourceId, { batch = 32 } = {}) {
     .filter((p) => p.text && havePairs.get(p.key) !== textHash(p.text));
   for (let i = 0; i < pairs.length; i += batch) {
     const slice = pairs.slice(i, i + batch);
-    const vecs = await embedTextBatch(slice.map((p) => p.text));
+    const vecs = await embedTextBatch(slice.map((p) => p.text), { owner: userId });
     if (!vecs.some(Boolean)) return done;
     done.pairs += pairVectors.save(userId, slice.map((p, k) => (vecs[k]
       ? { id: p.key, vector: vecs[k], meta: { ...embeddingMeta(p.text, vecs[k]), source_hash: textHash(p.text) } } : null)).filter(Boolean));

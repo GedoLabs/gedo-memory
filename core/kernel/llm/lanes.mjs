@@ -189,6 +189,19 @@ export function thinkingOffParam(model, effort) {
   return { type: 'disabled' };
 }
 
+/**
+ * 收不收 `defer_loading`（工具表二段式，./tool-defer.mjs）。官方文档（tool search，12-20 核）列的支持面：Claude 4.5 及以后，
+ * 但点名的是 Haiku 4.5、Opus 4.5 起、Sonnet 4.6 起——Sonnet 4.5 不在单子上。
+ * 判据写成「哪些收」（与 NO_SAMPLING 反着）：判错成「收」是整个请求 400、静默掉到别家；判错成「不收」只是这次发全量、和今天一样。
+ * 新模型没进单子就是不收起，补一行即可。`sonnet-5` 也命中 `sonnet-5-5`，`opus-5` 也命中 `opus-5-5`。
+ */
+const TOOL_DEFER = ['fable-5', 'mythos-5', 'opus-5', 'sonnet-5', 'haiku-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'opus-4-5', 'sonnet-4-6', 'haiku-4-5'];
+
+export function supportsToolDefer(model) {
+  const m = String(model || '').toLowerCase();
+  return TOOL_DEFER.some((k) => m.includes(k));
+}
+
 export const BETA_THINKING_BINDING = 'thinking-binding-controls-2026-08-01';
 export const BETA_SERVER_FALLBACK = 'server-side-fallback-2026-07-01';
 export const BETA_CONTEXT_MANAGEMENT = 'context-management-2025-06-27';
@@ -196,8 +209,9 @@ export const BETA_CONTEXT_MANAGEMENT = 'context-management-2025-06-27';
 /**
  * 省流档工具循环里保留不清的工具（计划、步骤、追问、技能说明书、交办）：清掉它们，模型就忘了自己在办哪一步。
  * 网页、检索、记录这些「读进来的东西」才是越攒越大的那部分。
+ * `load_tools`（./tool-defer.mjs 的 LOAD_TOOLS）同理：它的结果清掉，装上的工具就跟着没了，模型会接着调一件已经看不见的工具。
  */
-const ECONOMY_KEEP_TOOLS = Object.freeze(['deep_work_plan', 'deep_work_step', 'ask_user', 'use_skill', 'plan_goal', 'breakdown_task', 'hand_off']);
+const ECONOMY_KEEP_TOOLS = Object.freeze(['deep_work_plan', 'deep_work_step', 'ask_user', 'use_skill', 'plan_goal', 'breakdown_task', 'hand_off', 'load_tools']);
 
 /**
  * 省流档的服务端上下文清理（QUOTA_NO_CLIFF_2026-11 §3.1.1 第 1 条）：Haiku 5.5 一次请求的提示过 100K 整次按高价卡计，
@@ -223,5 +237,5 @@ export function economyContextManagement(lane, { hasTools = false } = {}) {
 export default {
   LANES, deepModel, isDeepLaneConfigured, fastModel, normalizeLane, laneEffort, laneMaxTokens,
   resolveLane, laneForTask, supportsForcedToolChoice, supportsEffort, hasPreservedThinking,
-  wantsServerFallback, thinkingOffParam, BETA_THINKING_BINDING, BETA_SERVER_FALLBACK,
+  wantsServerFallback, thinkingOffParam, supportsToolDefer, BETA_THINKING_BINDING, BETA_SERVER_FALLBACK,
 };

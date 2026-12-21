@@ -24,6 +24,9 @@
  * 同名重复 register 同步抛（重名即炸）：这是第 1 轮搬入唯一加的一条语义，其余与旧树一字不差。
  */
 
+/** pg-boss 上周期任务的过期时长（秒）。pg-boss 上限是 24 小时以内；见 registerOnBoss 里的说明。 */
+const RECURRING_EXPIRE_SECONDS = 4 * 60 * 60;
+
 export function schedulerEnabled(env) {
   const flag = env.ENABLE_SCHEDULER;
   if (flag === undefined || flag === null || flag === '') return true;
@@ -56,7 +59,13 @@ export function createRecurringScheduler({ registerNodeCron, getBoss, getQueueMo
       }
     }
     const tz = timezone || env.SCHEDULER_TZ || undefined;
-    await boss.schedule(name, cron, {}, tz ? { tz } : {});
+    // 周期任务不重试、过期放到 4 小时（12-16）。pg-boss v10 缺省「15 分钟过期 + 重试 2 次」，而 worker 用
+    // resolveWithinSeconds 给处理函数限时：超时只是不再等它，原来那份照跑，worker 转头领走重试——同一个
+    // 任务三份并行。生产 memory-nightly 自 12-02 起每晚都这样跑三遍（archive 里每晚一条 failed、retry_count=2），
+    // 每份走到对全体账号的同步循环就把主线程占住几分钟，12-14～12-16 每天 03:00Z 起后端整段无响应。
+    // 周期任务错过了等下一轮，不需要队列替它重跑；进程中途挂了，这一轮也只会在 4 小时后记成 failed。
+    const opts = { retryLimit: 0, expireInSeconds: RECURRING_EXPIRE_SECONDS, ...(tz ? { tz } : {}) };
+    await boss.schedule(name, cron, {}, opts);
     await boss.work(name, async () => {
       const startedAt = Date.now();
       try {

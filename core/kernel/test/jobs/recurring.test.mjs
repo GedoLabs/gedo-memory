@@ -71,7 +71,8 @@ test('真 pg-boss → createQueue + schedule(tz) + work；runner 抛错被吞掉
   const out = await r.register('memory-nightly', '0 3 * * *', async () => { throw new Error('boom'); });
   assert.equal(out.mode, 'pgboss');
   assert.deepEqual(fb.calls.map((c) => c[0]), ['createQueue', 'schedule', 'work']);
-  assert.deepEqual(fb.calls[1], ['schedule', 'memory-nightly', '0 3 * * *', { tz: 'Asia/Tokyo' }]);
+  assert.deepEqual(fb.calls[1], ['schedule', 'memory-nightly', '0 3 * * *', { retryLimit: 0, expireInSeconds: 4 * 60 * 60, tz: 'Asia/Tokyo' }]);
+  // 12-16：缺省的「15 分钟过期 + 重试 2 次」让 memory-nightly 每晚三份并行、把主线程占住——周期任务一律不重试、过期放宽
   const handler = fb.calls[2][2];
   assert.equal(await handler(), undefined);   // 任务自己的失败不该让 pg-boss 记成 failed 反复重试
   assert.equal(errors.length, 1);

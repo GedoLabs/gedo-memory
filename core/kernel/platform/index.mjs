@@ -33,6 +33,8 @@ export { closeRedisClient, getRedisClient, isRedisAvailable } from './redis-clie
 export { deleteCredentialCache, readCredentialCache, updateCredentialCachePassword, writeCredentialCache } from './redis-credential-cache.mjs';
 export { parseRobots, robotsVerdict } from './robots.mjs';
 export { inRollout } from './rollout.mjs';
+// 12-17 运行时配置（运营台开关页 #switches，ADMIN_CONSOLE_1_0 §4.7）：登记表、按项读（快照 30 秒）、process.env 的运行时视图、开关页的一览与改动
+export { registerRuntimeConfigItems, runtimeConfigItems, RUNTIME_CONFIG_COLLECTIONS, RUNTIME_CONFIG_TTL_MS, RUNTIME_CONFIG_AUDIT_ACTIONS, bindRuntimeConfigSource, invalidateRuntimeConfig, runtimeConfigItem, runtimeEnv, runtimeRaw, runtimeValue, runtimeSource, validateRuntimeValue, describeRuntimeConfig, planRuntimeConfigChange, runtimeConfigStoreMethods, registerRuntimeConfigStoreSlice } from './runtime-config.mjs';
 export { isWebUrl } from './safe-link.mjs';
 export { findSensitiveSpans, scrubSensitive } from './sensitive-spans.mjs';
 export { scrubSensitiveArgs } from './sensitive-args.mjs';   // 工具入参层再擦一次（12-06，1.0 收口 E2）：运行时对 scrubArgs 的工具用它

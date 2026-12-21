@@ -31,6 +31,7 @@ import { scrubSensitive } from '../lib/sensitive-spans.mjs';
 import { isForgotten } from './forgotten.mjs';
 import { deriveTrust } from './trust.mjs';
 import { normalizeTags } from './types.mjs';
+import { listChanges } from './change-log.mjs';
 import * as Metrics from '../lib/metrics.mjs';
 import { getCloudHook } from '../lib/cloud-hooks.mjs';
 
@@ -543,5 +544,20 @@ export function deleteCapturedEpisode({ store, userId, episodeId, actor = 'user'
     try { itemRemoved = !!store.deleteMemoryItem(userId, legacyId); }
     catch (e) { console.warn('[capture] cascade deleteMemoryItem failed:', e?.message || e); }
   }
+  // 它的候选（撤销凭据）里还有一份正文：一起清掉，只留指纹挡 7 天。放在这里，记忆页删与「忘掉」到点真删都走得到
+  try { store.markCapturesForEpisode?.(userId, episodeId); }
+  catch (e) { console.warn('[capture] cascade scrub captures failed:', e?.message || e); }
   return { removed: true, itemRemoved, episode: removed };
+}
+
+/**
+ * 存量：12-15 以前删掉的记忆，候选里还留着正文（「忘掉」那条路连状态都没改）。夜间任务对每个人跑，清完就是空转。
+ * 「删了」的依据：变更流水里最后一笔是 delete；流水之前（10-12 以前）删的，看碎片还在不在——
+ * 一条碎片都列不出来时不下这个结论（可能是没读到，不是都删了）。
+ * @returns {number} 清了几条
+ */
+export function scrubDeletedCapturesForUser({ store, userId }) {
+  const existing = new Set((getMemoryStore().listEpisodes(userId, { limit: 100000, includeExcluded: true, includeSuperseded: true }) || []).map((ep) => ep.id));
+  const lastOp = new Map(listChanges(userId, { limit: 100000 }).map((ev) => [ev.episode_id, ev.op]));
+  return store.scrubDeletedCaptures(userId, (id) => !existing.has(id) && (lastOp.get(id) === 'delete' || existing.size > 0));
 }

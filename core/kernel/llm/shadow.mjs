@@ -16,7 +16,8 @@
  *
  * 隐私：日志含完整输入上下文（判卷与未来 DPO 偏好对都需要），写入
  * data/shadow/（已随 data/ gitignore，不出服务器）。该目录属于"训练同意条款"
- * 的覆盖范围（实施方案 §4 法务项）——条款上线前仅限内部账号流量开启。
+ * 的覆盖范围（实施方案 §4 法务项）。两道闸（12-15）：没有单独同意（consent 不是 true）不采；
+ * 无痕对话一律不采（memoryMode 必须明说是 'standard'，没说按不采）。
  *
  * 开关：GEDO_SHADOW_RATE=0.1（0=关闭，默认关闭；改后需重启）
  */
@@ -61,8 +62,11 @@ function maxConcurrency() {
  * @param {Array}  p.messages       本回合的原始输入（system + 历史 + 新消息，未含工具轮）
  * @param {string} p.prodText       生产端最终可见回复文本
  * @param {number} p.prodToolCalls  生产端本回合的工具调用数（>0 则跳过）
+ * @param {boolean} p.consent       这个人单独同意过把对话留作评测（严格 true；缺省不采）
+ * @param {'standard'|'temporary'} p.memoryMode  只有 'standard' 才采
  */
-export async function maybeRunShadow({ userId, messages, prodText, prodToolCalls = 0 }) {
+export async function maybeRunShadow({ userId, messages, prodText, prodToolCalls = 0, consent = false, memoryMode = null }) {
+  if (consent !== true || memoryMode !== 'standard') return;
   const rate = shadowRate();
   if (!rate || Math.random() >= rate) return;
   if (isSovereignMode()) return;

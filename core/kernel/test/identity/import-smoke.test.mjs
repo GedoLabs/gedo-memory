@@ -78,7 +78,7 @@ test('index.mjs 的再导出 = public.json 点名的 identity 符号（default �
     }
   }
   assert.deepEqual([...got.keys()].sort(), [...want].sort());
-  assert.equal(got.size, 96);   // 12-04 +13：账号封禁 identity/ban.mjs（ACCOUNT_BAN_AND_APPEAL_2026-12）。11-26 +2：currentRequestCountry、setRequestCountry（通话的所在地，COUNTRY_DIFFERENTIATION §2.1）
+  assert.equal(got.size, 98);   // 12-17 +2：requireInviteNow、openRegMaxUsersNow（注册闸每次现读，运营台开关页能改）。12-04 +13：账号封禁 identity/ban.mjs（ACCOUNT_BAN_AND_APPEAL_2026-12）。11-26 +2：currentRequestCountry、setRequestCountry（通话的所在地，COUNTRY_DIFFERENTIATION §2.1）
 
   // 静态：源文件里有这条导出声明
   for (const [name, file] of got) {

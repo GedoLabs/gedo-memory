@@ -483,6 +483,8 @@ export async function undoCaptureMaterialised(user, capture) {
   if (capture.kind === 'procedure_suggest') undoProcedure(user.id, capture);
   // 对话里说的「忘掉」（B5）：撤销窗口内改回可见、撤掉指纹；窗口过了已经真删，路由先挡（not_undoable）
   if (capture.kind === FORGET_KIND) undoForget(user, capture);
+  // 碎片在开头就删了：候选里的那份正文跟着清（12-15）。放最后——上面几步还要读 payload
+  if (capture.episode_id) store.markCapturesForEpisode(user.id, capture.episode_id);
 }
 
 /**

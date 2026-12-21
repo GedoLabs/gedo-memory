@@ -30,6 +30,7 @@ import * as Metrics from './platform/metrics.mjs';
 import { log as baseLog } from './platform/log.mjs';
 import { writeUploadBlob, readUploadBuffer, deleteUploadBlob } from './platform/upload-blobs.mjs';
 import { registerNotifyStoreSlice } from './notify/store.slice.mjs';
+import { registerRuntimeConfigStoreSlice, bindRuntimeConfigSource } from './platform/runtime-config.mjs';
 
 export const KERNEL_VERSION = 1;
 
@@ -70,6 +71,12 @@ export async function createKernel({ config = {}, vaultMode = process.env.VAULT_
   // 内核自己的切片（通知收件箱 / 推送设备 / 投递审计）装进引擎；模块的切片由组合根按 manifest 装
   // notifySlice: false——换装期旧进程里建门面（阶段 B）：通知那几张表还归旧树的 legacy 切片，这里再登记一份就是「两个切片拥有同一个集合」
   if (notifySlice) registerNotifyStoreSlice(store);
+  // 运行时配置（运营台开关页，platform/runtime-config.mjs）同法：内核自己的一张表，读源交给引擎。换装期旧进程里这张表归旧树的
+  // legacy 切片、读源由旧 server.mjs 交，所以与通知一起跟着 notifySlice 走
+  if (notifySlice) {
+    registerRuntimeConfigStoreSlice(store);
+    bindRuntimeConfigSource(() => store.Store().listRuntimeConfig());
+  }
 
   // 会话守卫：config.jwtSecret（否则 JWT_SECRET）；没配就不装，模块取 identity.requireUser 会是 undefined、路由装配当场报错而不是放行
   const jwtSecret = config.jwtSecret ?? process.env.JWT_SECRET ?? null;
@@ -163,6 +170,24 @@ export async function createKernel({ config = {}, vaultMode = process.env.VAULT_
       },
       async embed(texts) { const list = Array.isArray(texts) ? texts : [texts]; return router().embedBatch(list); },
       registerKeyProvider: llm.registerKeyProvider,
+      /**
+       * 路由出口的用量账（12-13，llm/ledger.mjs）：registerUsageLedger(sink) 由组合根登记（account 落一行用量）；
+       * withUsageAttribution({ userId, feature }, fn) 让 fn 里发出的模型调用记在那个人 / 那一项名下（批任务替人跑、给后台调用起功能名）。
+       * 单次调用也可以在 complete / stream 的 opts 上带 attribution；成本行要留在调用方那一行的（导入抽取、世界）带 ledger: 'caller'，路由不交 sink。
+       */
+      registerUsageLedger: llm.registerUsageLedger,
+      withUsageAttribution: llm.withUsageAttribution,
+      /**
+       * 模型以外的出站花费（12-13 第 4 步 ②，llm/ledger.mjs meterUsage）：meter({ kind, provider, model, quantity, unit, costUsd?, estimated?, userId?, feature? })
+       * kind ∈ stt / tts / transport / carrier / search / browser / image；交给同一个 sink，account 按价目表折成本、只记成本不记点。归属同上。
+       */
+      meter: llm.meterUsage,
+      /**
+       * 嵌入的成本行（12-18，运营台 4c；llm/ledger.mjs meterEmbedding）：meterEmbedding({ provider, model, texts, usage?, local?, userId?, feature? })——
+       * 一次请求一行（批量也是一行），没回用量按 estimateTokensFromText 估；只记成本不记点。router.embed / embedBatch 自己记；
+       * 不经 router 的嵌入端点（记忆引擎的 embedding-providers）调它。归属同上，功能名缺省 memory.embed。
+       */
+      meterEmbedding: llm.meterEmbedding,
       registerTasks: llm.registerLlmTasks, listTasks: llm.listTasks,
       registerStrictSchema: llm.registerStrictSchema, strictSchemaFor: llm.strictSchemaFor,
       providers: { AnthropicProvider: llm.AnthropicProvider, ClaudeFastProvider: llm.ClaudeFastProvider, OpenAIEnhancedProvider: llm.OpenAIEnhancedProvider, claudeFastLaneEnabled: llm.claudeFastLaneEnabled },

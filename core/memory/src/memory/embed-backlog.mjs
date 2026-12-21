@@ -130,7 +130,7 @@ export async function embedSourceChunks(userId, sourceId) {
 
   for (let i = 0; i < todo.length; i += EMBED_BATCH) {
     const window = todo.slice(i, i + EMBED_BATCH);
-    const vecs = await Promise.all(window.map((j) => embedText(chunks[j].text)));
+    const vecs = await Promise.all(window.map((j) => embedText(chunks[j].text, { owner: userId })));
     let got = 0;
     vecs.forEach((v, k) => {
       if (Array.isArray(v) && v.length) { chunks[window[k]].embedding = v; chunks[window[k]].embedding_model = model; embedded += 1; got += 1; }

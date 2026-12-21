@@ -202,7 +202,7 @@ export async function matchProceduresSemantic(userId, query, queryEmbedding, { l
   const missing = rest.filter((r) => have.get(r.id) !== ruleHash(r.rule_text));
   if (missing.length) {
     try {
-      const vecs = await embedTextBatch(missing.map((r) => r.rule_text));
+      const vecs = await embedTextBatch(missing.map((r) => r.rule_text), { owner: userId });
       procedureVectors.save(userId, missing.map((r, i) => (vecs[i]
         ? { id: r.id, vector: vecs[i], meta: { ...embeddingMeta(r.rule_text, vecs[i]), source_hash: ruleHash(r.rule_text) } }
         : null)).filter(Boolean));
