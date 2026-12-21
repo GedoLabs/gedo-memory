@@ -54,6 +54,16 @@ export function memoryPausedResult({ success }) {
   };
 }
 
+/** 暂停长期记忆时写记忆的工具的回法：如实说没记，别让模型说「记住了」。 */
+export function memoryPausedWriteResult() {
+  return {
+    success: false,
+    paused: true,
+    message: '长期记忆暂停中，这条没有保存。',
+    next_hint: '用户暂停了长期记忆，这期间不记新的。照实说这条没记下，要记就去设置里打开；不要说「我记住了」。',
+  };
+}
+
 /**
  * 用真实数据构建一张 memory_list 卡（tool-driven，供 show_memory_list 用）：条目及其
  * 真实 memory_id（episode id）由后端检索，彻底避免模型编造 memory_id。检索走情节层，
@@ -116,6 +126,7 @@ export async function buildSnapshotCard(userId, period) {
 /** 旧 2613–2664。 */
 export function captureMemoryTool(args, ctx, { log }) {
   const userId = ctx.userId;
+  if (isMemoryPaused(userId)) return memoryPausedWriteResult();
   // v2 B5：旧层 item + 四层 episode 双写走 captureMemory 单入口（互链 id，embed-on-write）
   const type = args.type || 'important_info';
   // 模型交来的 tags 不保证是数组（schema 不被强制）—— 这里钳一次，
@@ -398,6 +409,7 @@ export async function showSnapshotTool(args, ctx) {
 /** 旧 2390–2418。生活偏好（G18）：进确认收件箱，不直接写画像。 */
 export function suggestPreferenceTool(args, ctx) {
   const userId = ctx.userId;
+  if (isMemoryPaused(userId)) return memoryPausedWriteResult();
   const accepted = normalizePreference(args?.key, args?.value, { quote: args?.quote });
   if (!accepted.ok) {
     return { success: false, message: `这条偏好没记下：${accepted.reason}`,

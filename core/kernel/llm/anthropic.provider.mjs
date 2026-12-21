@@ -14,12 +14,17 @@ import { LLMProvider } from './provider.mjs';
 import { toAnthropicImage } from './image-blocks.mjs';
 import { resolveProxyUrl, applyProxy } from './proxy.mjs';
 import { resolveVisionFlag } from './vision-support.mjs';
+import { runtimeRaw } from '../platform/runtime-config.mjs';
 import { normalizeUsage, mergeWithinCall } from './usage-accumulator.mjs';
 import {
   resolveLane, supportsForcedToolChoice, supportsEffort, hasPreservedThinking, wantsServerFallback,
   economyContextManagement, BETA_CONTEXT_MANAGEMENT,
-  thinkingOffParam, BETA_THINKING_BINDING, BETA_SERVER_FALLBACK,
+  thinkingOffParam, BETA_THINKING_BINDING, BETA_SERVER_FALLBACK, supportsToolDefer,
 } from './lanes.mjs';
+import {
+  LOAD_TOOLS, toolNameOf, isDeferMarked, stripDeferMark, deferToolList, withoutToolDefer, sanitizeToolReferences,
+  isToolReferenceContent, toolReferencesAsText,
+} from './tool-defer.mjs';
 
 /**
  * **采样参数被移除的模型**（2026-09-12）。Sonnet 5 / Opus 5 / Opus 4.8 / 4.7 与
@@ -46,7 +51,8 @@ export class AnthropicProvider extends LLMProvider {
   constructor(config = {}) {
     super(config);
     this.apiKey = config.apiKey || process.env.ANTHROPIC_API_KEY;
-    this.model = config.model || process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
+    // 模型名：config.model 钉死；没给就每次现读 ANTHROPIC_MODEL（12-17 运营台开关页能改，运营台的值盖过 .env；见下面的 getter）
+    this.model = config.model || null;
     this.maxTokens =
       config.maxTokens || Number(process.env.ANTHROPIC_MAX_TOKENS) || 4096;
     const baseURL = config.baseURL || process.env.ANTHROPIC_BASE_URL || undefined;
@@ -79,6 +85,14 @@ export class AnthropicProvider extends LLMProvider {
     // Claude 3 起全系带视觉，所以这里几乎恒为 true；留 ANTHROPIC_VISION 是给
     // 指到自建网关（ANTHROPIC_BASE_URL）却接了个纯文本模型的部署留的关闭开关。
     this.vision = resolveVisionFlag(config.vision, 'ANTHROPIC_VISION');
+  }
+
+  get model() {
+    return this._model || runtimeRaw('ANTHROPIC_MODEL') || 'claude-sonnet-5-5';
+  }
+
+  set model(v) {
+    this._model = v || null;
   }
 
   describe() {
@@ -163,6 +177,36 @@ export class AnthropicProvider extends LLMProvider {
   }
 
   /**
+   * 这次请求的工具表与历史。
+   *
+   * 编排层给全量工具表、要收起的打 `defer: true`。只有 `allowDefer`（流式对话那条路——它的调用方有装载循环）、
+   * 直连官方接口（{@link isDirect}）、模型收 `defer_loading`（lanes.supportsToolDefer）三样都成立时才收起：
+   * 打了标的换成 `defer_loading: true`、加常驻的 `load_tools`，历史里指向这次没收起的工具的 tool_reference 换成一句话。
+   * 其余一律剥标、发全量，历史里 `load_tools` 那一对丢掉——和没有这件事时同一份请求。
+   * 被点名的那件（`toolChoice.tool`，以及调用方整轮带着的 `forcedTool`）不收。
+   *
+   * @returns {{ messages: object[], tools: object[], deferred: string[] }} tools 已是 Anthropic 形状、不带标记
+   */
+  _prepareTools(messages, options = {}, lane = this._lane(options), { allowDefer = false } = {}) {
+    const raw = Array.isArray(options.tools) ? options.tools : [];
+    const converted = raw.map(t => this._convertTool(t));
+    const marked = new Set(raw.filter(isDeferMarked).map(toolNameOf));
+    if (allowDefer && marked.size && this.isDirect() && supportsToolDefer(lane.model)) {
+      const tc = options.toolChoice;
+      const plan = deferToolList(converted, marked, { keep: [tc?.tool, tc?.name, options.forcedTool] });
+      if (plan.deferred.length) {
+        return {
+          messages: sanitizeToolReferences(messages, { deferred: new Set(plan.deferred), available: new Set(plan.tools.map(toolNameOf)) }),
+          tools: plan.tools,
+          deferred: plan.deferred,
+        };
+      }
+    }
+    const tools = converted.filter(t => toolNameOf(t) !== LOAD_TOOLS);
+    return { messages: withoutToolDefer(messages, new Set(tools.map(toolNameOf))), tools, deferred: [] };
+  }
+
+  /**
    * 深档那一代模型的请求体附加项：effort、思考块绑定、服务端拒答兜底。
    * 对不支持的模型什么都不加（Haiku 不收 effort；Sonnet 5 不需要绑定声明）。
    */
@@ -200,7 +244,9 @@ export class AnthropicProvider extends LLMProvider {
    */
   _buildChatParams(messages, options = {}) {
       const lane = this._lane(options);
-      const { systemMessage, systemBlocks, userMessages } = this._splitMessages(messages, lane.lane);
+      // 非流式（含 Batch）不收起：调用方没有装载循环。标记剥掉、历史里 load_tools 那一对丢掉
+      const prepared = this._prepareTools(messages, options, lane);
+      const { systemMessage, systemBlocks, userMessages } = this._splitMessages(prepared.messages, lane.lane);
 
       const model = lane.model;
       const params = {
@@ -217,8 +263,8 @@ export class AnthropicProvider extends LLMProvider {
         params.system = systemMessage;
       }
 
-      if (options.tools && options.tools.length > 0) {
-        params.tools = options.tools.map(t => this._convertTool(t));
+      if (prepared.tools.length > 0) {
+        params.tools = prepared.tools;
       }
 
       if (options.json) {
@@ -331,7 +377,9 @@ export class AnthropicProvider extends LLMProvider {
    */
   async *chatStream(messages, options = {}) {
     const lane = this._lane(options);
-    const { systemMessage, systemBlocks, userMessages, turnIndex } = this._splitMessages(messages, lane.lane);
+    // 工具表二段式：这条路收起（见 _prepareTools）。真收起了，system 里带 deferIndex 的块（收起工具的索引）才渲染
+    const prepared = this._prepareTools(messages, options, lane, { allowDefer: true });
+    const { systemMessage, systemBlocks, userMessages, turnIndex } = this._splitMessages(prepared.messages, lane.lane, { deferIndex: prepared.deferred.length > 0 });
     // 本次调用的用量：Anthropic 分两回吐（message_start 带输入与缓存分项，
     // message_delta 带最终输出），按字段取大合并，流末一次性上报（见下方 message_stop）。
     let callUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
@@ -368,8 +416,8 @@ export class AnthropicProvider extends LLMProvider {
       params.system = systemMessage;
     }
 
-    if (options.tools && options.tools.length > 0) {
-      params.tools = options.tools.map(t => this._convertTool(t));
+    if (prepared.tools.length > 0) {
+      params.tools = prepared.tools;
       // Normalized tool_choice: 'any' forces *some* tool, { tool: name } forces
       // a specific one. Used as a deterministic backstop (e.g. goal decompose).
       if (options.toolChoice === 'any') params.tool_choice = { type: 'any' };
@@ -574,17 +622,19 @@ export class AnthropicProvider extends LLMProvider {
    * Continue a conversation after tool results
    */
   async chatWithToolResults(messages, toolResults, options = {}) {
-    const { systemMessage, userMessages } = this._splitMessages(messages);
+    const lane = this._lane(options);
+    // 非流式不收起（见 _prepareTools）
+    const prepared = this._prepareTools(messages, options, lane);
+    const { systemMessage, userMessages } = this._splitMessages(prepared.messages);
+    const available = new Set(prepared.tools.map(toolNameOf));
 
     const toolResultContent = toolResults.map(tr => ({
       type: 'tool_result',
       tool_use_id: tr.id,
-      content: typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result),
+      content: toolResultPayload(tr.result, { available }),
     }));
 
     userMessages.push({ role: 'user', content: toolResultContent });
-
-    const lane = this._lane(options);
     const followUpModel = lane.model;
     const params = {
       model: followUpModel,
@@ -597,8 +647,8 @@ export class AnthropicProvider extends LLMProvider {
       params.system = systemMessage;
     }
 
-    if (options.tools && options.tools.length > 0) {
-      params.tools = options.tools.map(t => this._convertTool(t));
+    if (prepared.tools.length > 0) {
+      params.tools = prepared.tools;
     }
     this._applyThinkingOff(params, options, lane);
     this._applyLaneParams(params, lane);
@@ -632,10 +682,11 @@ export class AnthropicProvider extends LLMProvider {
   async *chatStreamWithToolResults(messages, toolResults, options = {}) {
     const { systemMessage, userMessages } = this._splitMessages(messages);
 
+    // load_tools 的结果（tool_reference 块数组）原样交下去；收不收起、要不要丢那一对由 chatStream 的 _prepareTools 定
     const toolResultContent = toolResults.map(tr => ({
       type: 'tool_result',
       tool_use_id: tr.id,
-      content: typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result),
+      content: toolResultPayload(tr.result, { passReferences: true }),
     }));
 
     userMessages.push({ role: 'user', content: toolResultContent });
@@ -651,12 +702,13 @@ export class AnthropicProvider extends LLMProvider {
    * Split messages into system + user/assistant messages
    * (Anthropic uses separate system parameter)
    */
-  _splitMessages(messages, lane = 'standard') {
+  _splitMessages(messages, lane = 'standard', { deferIndex = false } = {}) {
     let systemMessage = '';
     // 分块 system（prompt cache）：调用方在 system 消息上挂 _blocks 时，这里把它
     // 渲染成 Anthropic 的 text block 数组，并在标了 cache 的块上打缓存断点。
     // 渲染顺序是 tools → system → messages，所以断点打在第一块末尾 =
     // 工具定义 + 稳定提示一起进缓存。没有 _blocks 时行为与从前完全一致。
+    // 带 deferIndex 的块（收起工具的索引，./tool-defer.mjs）只在这次真收起时渲染。
     const systemBlocks = [];
     const userMessages = [];
     let turnIndex = -1;
@@ -666,6 +718,7 @@ export class AnthropicProvider extends LLMProvider {
         if (Array.isArray(msg._blocks) && msg._blocks.length) {
           for (const b of msg._blocks) {
             if (!b?.text) continue;
+            if (b.deferIndex && !deferIndex) continue;
             systemBlocks.push({
               type: 'text',
               text: b.text,
@@ -698,7 +751,8 @@ export class AnthropicProvider extends LLMProvider {
    */
   _convertTool(tool) {
     if (tool.input_schema) {
-      return tool; // Already in Anthropic format
+      // Already in Anthropic format；收起标记（defer）是内部字段，出站前剥掉（收不收由 _prepareTools 另行决定）
+      return stripDeferMark(tool);
     }
 
     return {
@@ -713,6 +767,16 @@ export class AnthropicProvider extends LLMProvider {
 }
 
 export default AnthropicProvider;
+
+/**
+ * 一份工具结果 → tool_result 的 content。字符串原样，别的 JSON 串起来（从前就是这样）；
+ * `load_tools` 的结果（tool_reference 块数组，./tool-defer.mjs）不能串：passReferences 时原样交下去，否则换成一句话。
+ */
+function toolResultPayload(result, { passReferences = false, available = new Set() } = {}) {
+  if (typeof result === 'string') return result;
+  if (isToolReferenceContent(result)) return passReferences ? result : toolReferencesAsText(result, available);
+  return JSON.stringify(result);
+}
 
 /**
  * content 里的图片块统一成 Anthropic 形状。

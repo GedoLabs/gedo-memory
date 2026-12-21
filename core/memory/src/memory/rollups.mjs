@@ -25,6 +25,8 @@ import crypto from 'node:crypto';
 import { dataPath } from '../lib/data-dir.mjs';
 import { writeJsonAtomic } from '../lib/vault-fs.mjs';
 import { getLLMRouter } from '../llm/router.mjs';
+// 夜里替每个人跑的模型调用在路由出口记在那个人名下（只管记账，不以他的身份调；统计计划第 4 步）
+import { withUsageUser } from '../lib/usage-user.mjs';
 import { Store } from '../lib/store.mjs';
 import { aiSharingDeclined } from '../lib/ai-consent.mjs';
 import { isSealedPlaceholder } from '../lib/vault-codec.mjs';
@@ -304,7 +306,7 @@ export async function runRollups({ userIds = [], maxCalls = DEFAULT_MAX_CALLS, p
   if (!rollupsEnabled(env) || !(maxCalls > 0)) return total;
   for (const userId of userIds) {
     if (total.calls >= maxCalls) break;
-    const r = await rollupUser(userId, { maxCalls: Math.min(perUserCalls, maxCalls - total.calls), runTaskFn });
+    const r = await withUsageUser(userId, () => rollupUser(userId, { maxCalls: Math.min(perUserCalls, maxCalls - total.calls), runTaskFn }));
     if (r.calls) total.users += 1;
     total.calls += r.calls;
     total.months += r.months;

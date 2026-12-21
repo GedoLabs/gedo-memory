@@ -18,6 +18,8 @@
  *     模型不可用、回的不是列表：这一批留着下一晚再来。
  */
 import { getLLMRouter } from '../llm/router.mjs';
+// 夜里替每个人跑的模型调用在路由出口记在那个人名下（只管记账，不以他的身份调；统计计划第 4 步）
+import { withUsageUser } from '../lib/usage-user.mjs';
 import { Store } from '../lib/store.mjs';
 import { aiSharingDeclined } from '../lib/ai-consent.mjs';
 import { isSealedPlaceholder } from '../lib/vault-codec.mjs';
@@ -154,7 +156,7 @@ export async function runAnnotationBackfill({ userIds = [], maxCalls = DEFAULT_M
   if (!annotateBackfillEnabled(env) || !(maxCalls > 0)) return total;
   for (const userId of userIds) {
     if (total.calls >= maxCalls) break;
-    const r = await annotateUser(userId, { maxBatches: Math.min(perUserBatches, maxCalls - total.calls), runTaskFn });
+    const r = await withUsageUser(userId, () => annotateUser(userId, { maxBatches: Math.min(perUserBatches, maxCalls - total.calls), runTaskFn }));
     if (r.calls) total.users += 1;
     total.calls += r.calls;
     total.annotated += r.annotated;

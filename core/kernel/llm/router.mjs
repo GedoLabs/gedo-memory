@@ -29,8 +29,11 @@ import { peekOwnKeyScope, warmOwnKeys } from './key-provider.mjs';
 import { guardOutbound } from './outbound-guard.mjs';
 import { sanitizeJsonErrorMessage } from '../platform/log-snippet.mjs';
 import * as Metrics from '../platform/metrics.mjs';
+import { runtimeRaw } from '../platform/runtime-config.mjs';
 import { currentUserId, currentRequestCountry } from '../identity/request-user.mjs';
 import { laneAllowedIn } from './regions.mjs';
+import { normalizeUsage, createUsageAccumulator } from './usage-accumulator.mjs';
+import { buildEntry, emitUsage, resolveAttribution, callerAccounts, explicitAttribution, messagesText, estimateTokensFromText, meterEmbedding } from './ledger.mjs';
 
 /**
  * 区域兜底车道（11-24）：所在地不在外部车道（Anthropic / OpenAI）支持名单里的请求，外部车道换成它（见 ./regions.mjs）。
@@ -105,6 +108,26 @@ function providerNameOf(provider) {
 }
 
 /**
+ * 一次出站的记账上下文（./ledger.mjs）：任务名、调用方给的归属、调用方是不是自己记账。
+ * runTask / streamTask 由 opts 建（顶层的 ledger / attribution，也认 opts.options 里的）；裸 chat / chatStream 由 options 建。
+ */
+function ledgerCtx(taskId, ...sources) {
+  return { taskId: taskId || null, caller: callerAccounts(...sources), attribution: explicitAttribution(...sources) };
+}
+
+/** 交给 provider 的 options 里去掉记账的两个键（provider 不认识它们）。 */
+function providerOptions(options) {
+  if (!options || typeof options !== 'object' || (!('ledger' in options) && !('attribution' in options))) return options;
+  const { ledger: _l, attribution: _a, ...rest } = options;
+  return rest;
+}
+
+/** 工具调用的参数也是模型写出来的输出：按字数估时算进去。 */
+function toolCallsText(calls) {
+  return Array.isArray(calls) && calls.length ? JSON.stringify(calls.map((c) => c?.arguments ?? c?.input ?? {})) : '';
+}
+
+/**
  * 方言补丁的渲染：调用方（avatar / chat）把分身规格里的端点方言渲染好经 options.dialect 传进来，三种写法：
  *   · 字符串：不分端点，照样贴；
  *   · 函数 (providerName) => string | null：按**实际执行端点**渲染（含 fallback 切换后的端点）——旧 renderPersonaDialect 的形状；
@@ -171,10 +194,11 @@ export function resolveApiKey(envName) {
 
 /**
  * Map env LLM_PROVIDER / PRIMARY_LLM to router slot: anthropic | openai | bailian
+ * 每次现读（12-17）：运营台开关页能改主备模型，运营台的值盖过 .env（platform/runtime-config.mjs；`.env` 里仍是 LLM_PROVIDER 优先）。
  */
 function resolvePrimaryChat(config) {
   if (config.primaryChat) return config.primaryChat;
-  const raw = (process.env.LLM_PROVIDER || process.env.PRIMARY_LLM || 'anthropic')
+  const raw = (runtimeRaw('PRIMARY_LLM') || 'anthropic')
     .toLowerCase()
     .trim();
   const openaiAliases = new Set(['openai', 'gpt', 'gpt-4', 'gpt4', 'gpt-4o', 'gpt4o']);
@@ -188,7 +212,8 @@ function resolvePrimaryChat(config) {
 export class LLMRouter {
   constructor(config = {}) {
     this.providers = {};
-    this.primaryChat = resolvePrimaryChat(config);
+    // 主模型槽位：config.primaryChat（或之后直接赋值）钉死；没钉就每次现读（下面的 getter）——运营台开关页改了，下一次调用就换
+    this._primaryFixed = config.primaryChat || null;
 
     const anthropicKey = resolveApiKey('ANTHROPIC_API_KEY');
     const openaiKey = resolveApiKey('OPENAI_API_KEY');
@@ -295,6 +320,15 @@ export class LLMRouter {
     }
   }
 
+  /** 主模型槽位（anthropic | openai | bailian）。没钉死时每次现读 PRIMARY_LLM / LLM_PROVIDER（运营台的值盖过 .env）。 */
+  get primaryChat() {
+    return this._primaryFixed || resolvePrimaryChat({});
+  }
+
+  set primaryChat(v) {
+    this._primaryFixed = v || null;
+  }
+
   /**
    * Get the primary chat provider
    */
@@ -378,6 +412,91 @@ export class LLMRouter {
     return this._regionBlocked(name) ? this.providers[REGION_FALLBACK_LANE] : this.providers[name];
   }
 
+  // ── 路由出口的用量账（./ledger.mjs）──────────────────────────────────────────
+
+  /** provider 实例 → 车道槽位名；自带钥匙的 provider 不在 this.providers 里，记 own:<槽位>。 */
+  _routeOf(provider) {
+    for (const [name, p] of Object.entries(this.providers)) if (p === provider) return name;
+    const own = this._ownScope();
+    for (const [name, p] of Object.entries(own?.providers || {})) if (p === provider) return `own:${name}`;
+    return provider?.ownKeyProvider ? `own:${provider.ownKeyProvider}` : providerNameOf(provider);
+  }
+
+  /** 这一次实际执行的模型：结果自带的 → provider 按档位解析的 → options.model → 端点缺省。 */
+  _modelOf(provider, options, reported = null) {
+    if (reported) return reported;
+    try { const m = provider?._lane?.(options || {})?.model; if (m) return m; } catch { /* 按缺省 */ }
+    return options?.model || provider?.describe?.().model || null;
+  }
+
+  /**
+   * 一次 provider 调用落一条用量（调用方带了 ledger: 'caller' 时只算不交）。记账出任何错都吞掉——绝不连累这次调用。
+   * @param {{ taskId, caller, attribution }} ctx  见 ledgerCtx
+   */
+  _ledger(ctx, provider, options, { usage = null, model = null, inText = '', outText = '', batch = false } = {}) {
+    try {
+      const route = this._routeOf(provider);
+      const d = provider?.describe?.() || {};
+      return emitUsage(buildEntry({
+        attribution: resolveAttribution(ctx?.attribution, ctx?.taskId),
+        taskId: ctx?.taskId || null,
+        route,
+        provider: d.provider || providerNameOf(provider),
+        model: this._modelOf(provider, options, model),
+        lane: typeof options?.lane === 'string' ? options.lane : null,
+        usage, inText, outText,
+        ownKey: route.startsWith('own:'),
+        local: !!(provider?.local || d.local),
+        batch,
+      }), { callerAccounts: !!ctx?.caller });
+    } catch {
+      return false;
+    }
+  }
+
+  /** 一次非流式 provider 调用 + 记账。messages 是已经贴好方言的那份。 */
+  async _meteredChat(provider, messages, options, ctx) {
+    const res = await provider.chat(messages, providerOptions(options));
+    this._ledger(ctx, provider, options, {
+      usage: res?.usage ? normalizeUsage(res.usage) : null,
+      model: res?.model || null,
+      inText: () => messagesText(messages),
+      outText: () => `${typeof res?.content === 'string' ? res.content : ''}${toolCallsText(res?.toolCalls)}`,
+    });
+    return res;
+  }
+
+  /**
+   * 一条 provider 流 + 记账：原样转发每一块，流收口（含中途 return / 抛错 / 中止）时把这一次的用量记一条。
+   * 用量块按 usage-accumulator 合；一块都没有（gedo 车道缺省不报）就按消息与吐出来的字数估。
+   */
+  async *_meteredStream(provider, messages, options, ctx, source = null) {
+    const acc = createUsageAccumulator();
+    let out = '';
+    let completed = false;
+    try {
+      for await (const chunk of (source || provider.chatStream(messages, providerOptions(options)))) {
+        if (chunk?.type === 'usage') acc.add(chunk);
+        else if (chunk?.type === 'text' && typeof chunk.text === 'string') out += chunk.text;
+        else if (chunk?.type === 'tool_call') out += toolCallsText([chunk.toolCall]);
+        yield chunk;
+      }
+      completed = true;
+    } finally {
+      let snap = acc.hasData() ? acc.snapshot() : null;
+      // 中途停下（用户按停、断流、调用方不读了）：上游的输出计数只到最后一个用量事件（多半是开头那一个），已经流出来的字比它多——
+      // 取两者大的（与旧的回合记账同一个口径：output = max(API 已到的计数, 文本粗估)）
+      if (snap && !completed) snap = { ...snap, outputTokens: Math.max(Number(snap.outputTokens) || 0, estimateTokensFromText(out)) };
+      // 没报用量、也一个字没吐（连不上、上游当场拒）：多半没开始算钱，不估
+      if (snap || out) this._ledger(ctx, provider, options, {
+        usage: snap,
+        model: snap?.model || null,
+        inText: () => messagesText(messages),
+        outText: out,
+      });
+    }
+  }
+
   /**
    * 本轮对话真正会执行的那个端点认不认图。
    *
@@ -406,17 +525,19 @@ export class LLMRouter {
 
   /**
    * Standard chat with automatic fallback
+   * options.ledger / options.attribution：记账（./ledger.mjs）；_ctx 是 runTask 交进来的记账上下文（任务名），裸调用不给。
    */
-  async chat(messages, options = {}) {
+  async chat(messages, options = {}, _ctx = null) {
     await guardOutbound();
     await this.warmOwnKeys();
+    const ctx = _ctx || ledgerCtx(null, options);
     const primary = this.getChatProvider();
     if (!primary) {
       throw new Error(this._noProviderMessage());
     }
 
     try {
-      const res = await primary.chat(withDialect(messages, providerNameOf(primary), options), options);
+      const res = await this._meteredChat(primary, withDialect(messages, providerNameOf(primary), options), options, ctx);
       this._noteUsed(primary);
       return res;
     } catch (error) {
@@ -428,7 +549,7 @@ export class LLMRouter {
 
       if (fallback && fallback !== primary) {
         console.log(`[LLMRouter] Falling back to ${fallbackName}`);
-        const res = await fallback.chat(withDialect(messages, fallbackName, options), options);
+        const res = await this._meteredChat(fallback, withDialect(messages, fallbackName, options), options, ctx);
         this._noteUsed(fallback);
         return res;
       }
@@ -443,11 +564,11 @@ export class LLMRouter {
    * request leaves the socket idle while the model generates, which a local proxy
    * drops ("other side closed"); streaming keeps bytes flowing so the LLM path runs.
    */
-  async chatToText(messages, options = {}) {
+  async chatToText(messages, options = {}, _ctx = null) {
     await guardOutbound();
     let content = '';
     let stopReason = null;
-    for await (const chunk of this.chatStream(messages, options)) {
+    for await (const chunk of this.chatStream(messages, options, _ctx || ledgerCtx(null, options))) {
       if (chunk.type === 'text') content += chunk.text;
       else if (chunk.type === 'stop') stopReason = chunk.reason || null;
       else if (chunk.type === 'error') throw new Error(chunk.error || 'stream error');
@@ -585,6 +706,8 @@ export class LLMRouter {
     const task = getTask(taskId) || {};
     const options = this._taskOptions(taskId, task, opts);
     const route = this._taskRoute(taskId, task, opts);
+    // 记账（./ledger.mjs）：每次 provider 调用一条，失败重试、schema 不过再问的那一次也算（钱已经花了）
+    const ctx = ledgerCtx(taskId, opts, opts.options);
 
     const errors = [];
     for (const name of route) {
@@ -594,18 +717,23 @@ export class LLMRouter {
         continue;
       }
       const maxAttempts = task.outputSchema ? 2 : 1;
+      // 调用方自己记账（ledger: 'caller'）＝它记它**拿到手的那份** usage：流式聚合（viaText 走 chatToText）不交 usage，照记；
+      // 拿到了却没交出去的（JSON 坏了 / schema 不过、重问那一次之前的）在 catch 里补记——钱已经花了
+      const textCtx = ctx.caller ? { ...ctx, caller: false } : ctx;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        let res = null;
+        const viaText = name === 'primary' && !!task.viaText;
         try {
           // 'primary' 复用既有 chat() 以保留主/备互切；具名端点直连。
           // viaText 任务在 primary 车道改走流式聚合（长 JSON 经代理易断流）
           const strictSchema = name !== 'primary' && opts.structured !== false && provider.supportsStructuredOutput?.()
             ? strictSchemaFor(taskId) : null;
           const laneOptions = strictSchema ? { ...options, strictSchema } : options;
-          const res = name === 'primary'
-            ? (task.viaText
-              ? await this.chatToText(messages, options)
-              : await this.chat(messages, options))
-            : await provider.chat(withDialect(messages, name, options), laneOptions);
+          res = name === 'primary'
+            ? (viaText
+              ? await this.chatToText(messages, options, textCtx)
+              : await this.chat(messages, options, ctx))
+            : await this._meteredChat(provider, withDialect(messages, name, options), laneOptions, ctx);
           if (name !== 'primary') this._noteUsed(provider);
           const provenance = {
             task: taskId,
@@ -635,6 +763,14 @@ export class LLMRouter {
           return { ...res, provenance };
         } catch (error) {
           errors.push(`${name}#${attempt}: ${error.message}`);
+          if (ctx.caller && res && !viaText) {
+            this._ledger(textCtx, provider, options, {
+              usage: res.usage ? normalizeUsage(res.usage) : null,
+              model: res.model || null,
+              inText: () => messagesText(messages),
+              outText: () => (typeof res.content === 'string' ? res.content : ''),
+            });
+          }
           // 拒答（claude_fast 抛 code 'refusal'）：同一段内容在同一条车道上再问一遍还是拒，直接换下一条车道
           if (error?.code === 'refusal') break;
         }
@@ -659,6 +795,7 @@ export class LLMRouter {
     const task = getTask(taskId) || {};
     const options = this._taskOptions(taskId, task, opts);
     const route = this._taskRoute(taskId, task, opts);
+    const ctx = ledgerCtx(taskId, opts, opts.options);
 
     const errors = [];
     for (const name of route) {
@@ -667,8 +804,8 @@ export class LLMRouter {
       if (name !== 'primary' && typeof provider.chatStream !== 'function') { errors.push(`${name}: no streaming`); continue; }
       // 'primary' 交给 chatStream：没有主端点时它自己会吐 own_key 口径的报错块
       const source = name === 'primary'
-        ? this.chatStream(messages, options)
-        : provider.chatStream(withDialect(messages, name, options), options);
+        ? this.chatStream(messages, options, ctx)
+        : this._meteredStream(provider, withDialect(messages, name, options), options, ctx);
       let emitted = false;
       let laneError = null;
       try {
@@ -713,7 +850,7 @@ export class LLMRouter {
     const provider = this.getChatProvider();
     if (!provider?.supportsBatch?.()) return null;
     const taskLane = laneForTask(taskId);
-    const options = { ...(taskLane ? { lane: taskLane } : {}), ...(task.options || {}), ...(opts.options || {}) };
+    const options = providerOptions({ ...(taskLane ? { lane: taskLane } : {}), ...(task.options || {}), ...(opts.options || {}) });
     const customId = `t_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
     const { batch_id, models } = await provider.submitBatch([
       { custom_id: customId, messages: withDialect(messages, providerNameOf(provider), options), options },
@@ -727,11 +864,11 @@ export class LLMRouter {
    */
   async collectTaskBatch(taskId, ref, opts = {}) {
     const pinned = parseOwnKeyOpt(opts.ownKey);
-    if (pinned) return ownKeyMode.run({ ...pinned, used: null }, () => this._collectTaskBatch(taskId, ref));
-    return this._collectTaskBatch(taskId, ref);
+    if (pinned) return ownKeyMode.run({ ...pinned, used: null }, () => this._collectTaskBatch(taskId, ref, opts));
+    return this._collectTaskBatch(taskId, ref, opts);
   }
 
-  async _collectTaskBatch(taskId, ref) {
+  async _collectTaskBatch(taskId, ref, opts = {}) {
     await guardOutbound();
     const task = getTask(taskId) || {};
     const provider = this.getChatProvider();
@@ -740,6 +877,13 @@ export class LLMRouter {
     if (st.status !== 'ended') return { status: 'pending' };
     const r = await provider.batchResult(ref.batch_id, ref.custom_id);
     if (!r.ok) return { status: 'failed', error: r.error };
+    // 收回来的这一条照样是一次真花了钱的调用（Batch 半价，sink 按 batch 折）；记在收的那一刻
+    this._ledger(ledgerCtx(taskId, opts, opts.options), provider, { model: ref.model }, {
+      usage: r.res?.usage ? normalizeUsage(r.res.usage) : null,
+      model: ref.model || null,
+      outText: () => (typeof r.res?.content === 'string' ? r.res.content : ''),
+      batch: true,
+    });
     const provenance = { task: taskId, provider: `primary(${this.primaryChat})`, model: ref.model || 'unknown', ts: new Date().toISOString(), batch: true };
     if (task.outputSchema) {
       const json = parseJsonLoose(r.res.content);
@@ -753,9 +897,10 @@ export class LLMRouter {
   /**
    * Streaming chat with automatic fallback
    */
-  async *chatStream(messages, options = {}) {
+  async *chatStream(messages, options = {}, _ctx = null) {
     await guardOutbound();
     await this.warmOwnKeys();
+    const ctx = _ctx || ledgerCtx(null, options);
     const own = this._ownScope();
     const primary = this.getChatProvider();
     if (!primary) {
@@ -781,7 +926,7 @@ export class LLMRouter {
     let emitted = false;
     let primaryError = null;
     try {
-      for await (const chunk of primary.chatStream(withDialect(messages, providerNameOf(primary), options), options)) {
+      for await (const chunk of this._meteredStream(primary, withDialect(messages, providerNameOf(primary), options), options, ctx)) {
         // A deliberate Stop must never fail over to the other provider — that
         // would launch a second, un-aborted request against the same history,
         // exactly the cost/latency leak Stop exists to prevent. Short-circuit
@@ -807,7 +952,7 @@ export class LLMRouter {
         console.log(`[LLMRouter] Stream falling back to ${fbName}`);
         let fbError = null;
         try {
-          for await (const chunk of fbProvider.chatStream(withDialect(messages, fbName, options), options)) {
+          for await (const chunk of this._meteredStream(fbProvider, withDialect(messages, fbName, options), options, ctx)) {
             if (chunk.type === 'aborted') { yield chunk; return; }
             if (chunk.type === 'error') { fbError = chunk.error || 'stream error'; break; }
             yield chunk;
@@ -863,7 +1008,14 @@ export class LLMRouter {
     if (!primary) {
       throw new Error(this._noProviderMessage());
     }
-    return primary.chatWithToolResults(messages, toolResults, options);
+    const res = await primary.chatWithToolResults(messages, toolResults, providerOptions(options));
+    this._ledger(ledgerCtx(null, options), primary, options, {
+      usage: res?.usage ? normalizeUsage(res.usage) : null,
+      model: res?.model || null,
+      inText: () => `${messagesText(messages)}${JSON.stringify(toolResults ?? '')}`,
+      outText: () => `${typeof res?.content === 'string' ? res.content : ''}${toolCallsText(res?.toolCalls)}`,
+    });
+    return res;
   }
 
   /**
@@ -877,29 +1029,46 @@ export class LLMRouter {
       yield { type: 'error', error: this._noProviderMessage() };
       return;
     }
-    yield* primary.chatStreamWithToolResults(messages, toolResults, options);
+    yield* this._meteredStream(primary, [...(Array.isArray(messages) ? messages : []), { role: 'user', content: JSON.stringify(toolResults ?? '') }],
+      options, ledgerCtx(null, options), primary.chatStreamWithToolResults(messages, toolResults, providerOptions(options)));
   }
 
   /**
    * Generate embeddings (always uses OpenAI)
+   * 一次请求记一行成本（ledger.meterEmbedding，12-18）：用量取 provider 经 onUsage 交回的，没交按字数估。失败的请求不记。
    */
   async embed(text) {
     const provider = this.getEmbedProvider();
     if (!provider) {
       throw new Error('No embedding provider available (need OpenAI)');
     }
-    return provider.embed(text);
+    let usage = null;
+    const vec = await provider.embed(text, { onUsage: (u) => { usage = u; } });
+    this._meterEmbed(provider, [text], usage);
+    return vec;
   }
 
   /**
    * Batch embeddings
+   * 一批是一次请求、记一行（不按条数）。
    */
   async embedBatch(texts) {
     const provider = this.getEmbedProvider();
     if (!provider) {
       throw new Error('No embedding provider available (need OpenAI)');
     }
-    return provider.embedBatch(texts);
+    let usage = null;
+    const vecs = await provider.embedBatch(texts, { onUsage: (u) => { usage = u; } });
+    this._meterEmbed(provider, texts, usage);
+    return vecs;
+  }
+
+  /** 嵌入的成本行：记账出错绝不连累调用方 */
+  _meterEmbed(provider, texts, usage) {
+    try {
+      const model = provider.describe?.()?.embedModel || provider.embedModel || null;
+      meterEmbedding({ provider: 'openai', model, texts, usage });
+    } catch { /* 记账不连累嵌入 */ }
   }
 
   /**

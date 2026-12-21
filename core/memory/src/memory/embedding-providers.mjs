@@ -23,7 +23,18 @@
  * Each provider exposes: { id, provider, model, dim, isAvailable(), embed(text), embedBatch(texts) }.
  * embed() and embedBatch() may throw; the embedding engine catches and falls
  * back to keyword recall so the chat path is never blocked.
+ *
+ * Cost ledger (12-18): every successful embed() / embedBatch() call writes ONE
+ * cost row via meterEmbedding (../lib/usage-user.mjs → kernel llm ledger) — a
+ * batch is one row, not one per text; when embed() delegates to embedBatch()
+ * (or a batch falls back to one-by-one) only the outer call is metered. Usage
+ * comes from the provider response when it reports one, otherwise the kernel
+ * estimates it from the text. Cost only, never credits. Ollama rows are marked
+ * local (self-hosted). These providers never call the kernel LLM router, and the
+ * router's own embed() meters separately, so one embedding is counted once.
  */
+
+import { meterEmbedding } from '../lib/usage-user.mjs';
 
 const DEFAULTS = {
   provider: 'ollama',
@@ -76,6 +87,15 @@ class OllamaEmbeddingProvider {
   // Local server assumed reachable; embed() surfaces failures (→ keyword fallback).
   isAvailable() { return true; }
   async embed(text) {
+    const vec = await this._embedOne(text);
+    this._meter([text], null);
+    return vec;
+  }
+  _meter(texts, usage) {
+    meterEmbedding({ provider: this.provider, model: this.model, texts, usage, local: true });
+  }
+  /** One `/api/embeddings` request, not metered (callers meter once per public call). */
+  async _embedOne(text) {
     const res = await fetch(`${this.baseUrl}/api/embeddings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -111,6 +131,7 @@ class OllamaEmbeddingProvider {
         const data = await res.json().catch(() => null);
         if (Array.isArray(data?.embeddings) && data.embeddings.length === list.length) {
           this._batchSupported = true;
+          this._meter(list, { prompt_eval_count: data.prompt_eval_count });
           return data.embeddings.map((v) => (Array.isArray(v) && v.length ? v : null));
         }
       } else if (res.status === 404 || res.status === 405) {
@@ -118,7 +139,8 @@ class OllamaEmbeddingProvider {
       }
     }
     const out = [];
-    for (const t of list) out.push(await this.embed(t));
+    for (const t of list) out.push(await this._embedOne(t));
+    this._meter(list, null);
     return out;
   }
 }
@@ -135,6 +157,7 @@ class OpenAICompatibleEmbeddingProvider {
   }
   isAvailable() { return !!this.apiKey; }
   async embed(text) {
+    // embedBatch meters this request (one row); embed itself does not
     const [v] = await this.embedBatch([text]);
     return v || null;
   }
@@ -146,6 +169,7 @@ class OpenAICompatibleEmbeddingProvider {
     });
     if (!res.ok) throw new Error(`${this.provider} embed ${res.status}`);
     const data = await res.json();
+    meterEmbedding({ provider: this.provider, model: this.model, texts, usage: data.usage });
     return (data.data || []).map(d => d.embedding);
   }
 }

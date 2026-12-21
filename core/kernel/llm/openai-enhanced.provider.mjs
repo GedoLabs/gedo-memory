@@ -15,12 +15,20 @@ import { LLMProvider } from './provider.mjs';
 import { toOpenAIImage } from './image-blocks.mjs';
 import { resolveProxyUrl, applyProxy } from './proxy.mjs';
 import { resolveVisionFlag } from './vision-support.mjs';
+import { runtimeRaw } from '../platform/runtime-config.mjs';
 import { normalizeUsage } from './usage-accumulator.mjs';
 import { applyModelQuirks, learnFromError } from './openai-model-quirks.mjs';
+import { LOAD_TOOLS, toolNameOf, stripDeferMark, withoutToolDefer, isToolReferenceContent, toolReferencesAsText } from './tool-defer.mjs';
 
 /** 模型怪癖的自愈重试上限。一个模型可能有多个怪癖，而 API 一次只报一个；
  *  `learnFromError` 只在学到**新**怪癖时才返回 true，所以这里不会空转。 */
 const MAX_QUIRK_RETRIES = 3;
+
+/** 嵌入请求的用量交给调用方（opts.onUsage）；回调出错不连累嵌入 */
+function reportEmbedUsage(opts, response) {
+  if (typeof opts?.onUsage !== 'function') return;
+  try { opts.onUsage(response?.usage ?? null); } catch { /* 记账不连累嵌入 */ }
+}
 
 export class OpenAIEnhancedProvider extends LLMProvider {
   constructor(config = {}) {
@@ -33,7 +41,8 @@ export class OpenAIEnhancedProvider extends LLMProvider {
     // openai-model-quirks.mjs 垫平，名字表已含 /^gpt-5/。
     // 2026-10-02：换到 gpt-6-sol（GPT-6 的均衡档，$2/$10，比 terra 输出便宜）。没选 gpt-6.1-sol：
     // 它不收 reasoning_effort:'none'，而本 provider 走 Chat Completions，带工具必须 none。
-    this.model = config.model || process.env.OPENAI_MODEL || 'gpt-6-sol';
+    // 没给 config.model 就每次现读 OPENAI_MODEL（12-17 运营台开关页能改，运营台的值盖过 .env；见下面的 getter）。子类（cheap / gedo / bailian / twin）都传了 model，钉死
+    this.model = config.model || null;
     // 流式 usage 上报开关（W-1）。默认开；OpenAI 兼容层的子类可关。
     this.streamUsage = config.streamUsage !== false;
     this.embedModel = config.embedModel || process.env.OPENAI_EMBED_MODEL || 'text-embedding-3-small';
@@ -70,6 +79,14 @@ export class OpenAIEnhancedProvider extends LLMProvider {
     this.requestDefaults = config.requestDefaults && typeof config.requestDefaults === 'object' ? { ...config.requestDefaults } : null;
   }
 
+  get model() {
+    return this._model || runtimeRaw('OPENAI_MODEL') || 'gpt-6-sol';
+  }
+
+  set model(v) {
+    this._model = v || null;
+  }
+
   describe() {
     return { provider: 'openai', model: this.model, embedModel: this.embedModel, vision: this.supportsVision() };
   }
@@ -80,16 +97,17 @@ export class OpenAIEnhancedProvider extends LLMProvider {
   async chat(messages, options = {}) {
     try {
       const model = options.model || this.model;
+      const tools = this._requestTools(options.tools);
       const params = {
         model,
         // 与流式同一套转换：非流式此前是**原样透传**，于是 Anthropic 方言的图片块
         // （以及 system 上给 prompt cache 用的 _blocks 这种内部字段）会直接发出去。
         // 走同一个函数，两条路径就不会再判出不同结果。
-        messages: this._convertMessages(messages),
+        messages: this._convertMessages(messages, new Set(tools.map(toolNameOf))),
         // token 上限与 temperature 由模型怪癖垫片决定：GPT-5 / o 系只认
         // max_completion_tokens，且只接受默认 temperature；gpt-5.6 带工具还得关推理（见 openai-model-quirks）。
         ...applyModelQuirks(model, options.maxTokens || this.maxTokens, options.temperature ?? 0.7, {
-          tools: !!options.tools?.length,
+          tools: tools.length > 0,
           noThink: !!options.noThink && !options.keepThink,
         }),
         ...(this.requestDefaults || {}),
@@ -101,8 +119,8 @@ export class OpenAIEnhancedProvider extends LLMProvider {
         params.response_format = { type: 'json_object' };
       }
 
-      if (options.tools && options.tools.length > 0) {
-        params.tools = options.tools.map(t => this._convertTool(t));
+      if (tools.length > 0) {
+        params.tools = tools;
         params.tool_choice = options.toolChoice || 'auto';
       }
 
@@ -143,13 +161,14 @@ export class OpenAIEnhancedProvider extends LLMProvider {
    */
   async *chatStream(messages, options = {}) {
     const streamModel = options.model || this.model;
+    const tools = this._requestTools(options.tools);
     const params = {
       model: streamModel,
       // 转换 Anthropic block 格式 → OpenAI 格式（tool_use/tool_result）
       // 不转换则第二轮（带工具结果）会 400
-      messages: this._convertMessages(messages),
+      messages: this._convertMessages(messages, new Set(tools.map(toolNameOf))),
       ...applyModelQuirks(streamModel, options.maxTokens || this.maxTokens, options.temperature ?? 0.7, {
-        tools: !!options.tools?.length,
+        tools: tools.length > 0,
         noThink: !!options.noThink && !options.keepThink,
       }),
       stream: true,
@@ -162,8 +181,8 @@ export class OpenAIEnhancedProvider extends LLMProvider {
       ...(this.requestDefaults || {}),
     };
 
-    if (options.tools && options.tools.length > 0) {
-      params.tools = options.tools.map(t => this._convertTool(t));
+    if (tools.length > 0) {
+      params.tools = tools;
       // Translate the normalized tool_choice into OpenAI's shape.
       const tc = options.toolChoice;
       params.tool_choice = tc === 'any' ? 'required'
@@ -266,7 +285,7 @@ export class OpenAIEnhancedProvider extends LLMProvider {
       ...toolResults.map(tr => ({
         role: 'tool',
         tool_call_id: tr.id,
-        content: typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result),
+        content: toolMessageContent(tr.result),
       })),
     ];
 
@@ -282,7 +301,7 @@ export class OpenAIEnhancedProvider extends LLMProvider {
       ...toolResults.map(tr => ({
         role: 'tool',
         tool_call_id: tr.id,
-        content: typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result),
+        content: toolMessageContent(tr.result),
       })),
     ];
 
@@ -291,13 +310,15 @@ export class OpenAIEnhancedProvider extends LLMProvider {
 
   /**
    * Text embedding
+   * opts.onUsage(usage)：请求成功后把供应商回的用量（{ prompt_tokens, total_tokens }）交给调用方记账（router 用，12-18）
    */
-  async embed(text) {
+  async embed(text, opts = {}) {
     try {
       const response = await this.client.embeddings.create({
         model: this.embedModel,
         input: text,
       });
+      reportEmbedUsage(opts, response);
       return response.data[0].embedding;
     } catch (error) {
       console.error('[OpenAIEnhancedProvider] embed error:', error);
@@ -308,12 +329,13 @@ export class OpenAIEnhancedProvider extends LLMProvider {
   /**
    * Batch text embeddings
    */
-  async embedBatch(texts) {
+  async embedBatch(texts, opts = {}) {
     try {
       const response = await this.client.embeddings.create({
         model: this.embedModel,
         input: texts,
       });
+      reportEmbedUsage(opts, response);
       return response.data.map(d => d.embedding);
     } catch (error) {
       console.error('[OpenAIEnhancedProvider] embedBatch error:', error);
@@ -326,7 +348,7 @@ export class OpenAIEnhancedProvider extends LLMProvider {
    */
   _convertTool(tool) {
     if (tool.type === 'function') {
-      return tool; // Already in OpenAI format
+      return stripDeferMark(tool); // Already in OpenAI format（收起标记是内部字段，剥掉）
     }
 
     return {
@@ -343,6 +365,16 @@ export class OpenAIEnhancedProvider extends LLMProvider {
   }
 
   /**
+   * 这次请求的工具表（OpenAI 形状）。工具表二段式（./tool-defer.mjs）在这家永远不收起：`defer` 标记剥掉、全量发，
+   * `load_tools`（只有 Anthropic 收起时才有意义）不发——它要是混在调用方给的表里，也在这里拿掉。
+   * @returns {object[]}
+   */
+  _requestTools(tools) {
+    if (!Array.isArray(tools) || !tools.length) return [];
+    return tools.filter(t => toolNameOf(t) !== LOAD_TOOLS).map(t => this._convertTool(t));
+  }
+
+  /**
    * 将 Anthropic 格式的消息数组转换为 OpenAI 格式。
    * 核心差异：
    * - Anthropic assistant 消息用 content blocks（tool_use）表达工具调用；
@@ -354,9 +386,13 @@ export class OpenAIEnhancedProvider extends LLMProvider {
    * @author zhaoliang
    * @date 2026-08-06
    * @param {Array} messages  原始消息数组（可能含 Anthropic block 格式）
+   * @param {Set<string>} [available] 这次请求里有的工具名（12-20 工具表二段式：历史里残留的 tool_reference 换成文字时用）
    * @returns {Array} OpenAI 格式的消息数组
    */
-  _convertMessages(messages) {
+  _convertMessages(messages, available = new Set()) {
+    // 工具表二段式（./tool-defer.mjs）：同一轮里前一次可能是 Claude 收起着跑的——历史里 load_tools 那一对调用和结果
+    // 在这家没有意义（没有这件工具、tool_reference 也不认），整对丢掉；别处残留的 tool_reference 换成一句话
+    messages = withoutToolDefer(messages, available);
     const result = [];
     for (const msg of messages) {
       // system 消息：确保 content 为字符串
@@ -449,6 +485,13 @@ export class OpenAIEnhancedProvider extends LLMProvider {
     }
     return result;
   }
+}
+
+/** role:'tool' 那条的 content：字符串原样，load_tools 的块数组换成一句话（这家不认 tool_reference），其余 JSON 串起来。 */
+function toolMessageContent(result) {
+  if (typeof result === 'string') return result;
+  if (isToolReferenceContent(result)) return toolReferencesAsText(result);
+  return JSON.stringify(result);
 }
 
 export default OpenAIEnhancedProvider;

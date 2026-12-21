@@ -6,7 +6,7 @@
  */
 export { BILLING_WEBHOOK_TOKEN_ENV, billingWebhookHealth, createAuthGuards, requireBillingWebhook, requireCallAgent, requireCallCaller, requireInternalCaller, requireTalkCaller, requireTalkInbound } from './auth.mjs';
 export { REFRESH_TTL_MS, clearRefreshCookieHeader, deviceLabel, newRefreshToken, readRefreshCookie, refreshCookieHeader, refreshTokenHash } from './refresh-cookie.mjs';
-export { INVITE_CODES, OPEN_REG_MAX_USERS, REQUIRE_INVITE, createInviteRequired } from './registration-gate.mjs';
+export { INVITE_CODES, OPEN_REG_MAX_USERS, REQUIRE_INVITE, createInviteRequired, requireInviteNow, openRegMaxUsersNow } from './registration-gate.mjs';   // *Now：12-17 运营台开关页能改，每次现读
 export { DEVICE_TOKEN_TTL_SEC, createSessionHelpers, sessionTtlSec } from './session.mjs';
 export { decryptSecret, deriveTokenSecret, encryptSecret, generatePatToken, hashPassword, hashPatToken, hashToken, maskSecret, nowIso, opaqueUserRef, randomId, randomToken, signJwt, verifyJwt, verifyPassword } from './crypto.mjs';
 export { CODE_MAX_ATTEMPTS, CODE_RESEND_COOLDOWN_MS, CODE_TTL_MS, checkEmailCode, emailCodeRequired, isValidEmail, issueEmailCode, normalizePurpose } from './email-code.mjs';

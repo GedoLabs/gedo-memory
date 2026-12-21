@@ -129,6 +129,11 @@ export function createFakeKernel({ seed = 42, now = Date.parse('2026-11-03T00:00
       },
       async embed(texts) { return texts.map((t) => { let h = 0; for (const c of String(t)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return [h % 97 / 97, (h >> 8) % 97 / 97, (h >> 16) % 97 / 97]; }); },
       registerKeyProvider(fn) { kernel.llm._keyProvider = fn; },
+      // 路由出口的用量账（与真内核同形）：假内核不出站，登记只记下来；归属的作用域照跑 fn
+      registerUsageLedger(fn) { kernel.llm._usageLedger = fn; },
+      withUsageAttribution(_attr, fn) { return fn(); },
+      meter(entry) { (kernel.llm._metered ||= []).push(entry); return true; },
+      meterEmbedding(entry) { (kernel.llm._embedMetered ||= []).push(entry); return true; },
     },
     events,
     jobs: { enqueue(name, payload, opts = {}) { const job = { id: `job_${records.queued.length + 1}`, name, payload, opts }; records.queued.push(job); return job; }, async runAll(run) { for (const j of records.queued.splice(0)) await run(j); } },

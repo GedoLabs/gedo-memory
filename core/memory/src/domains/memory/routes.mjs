@@ -453,11 +453,12 @@ export function createRoutes(ctx) {
         { feature: isDeepRefresh ? 'profile.deep_refresh' : 'memory.light_consolidate' }
       );
       if (consolidateGate) return sendJson(res, 402, consolidateGate, corsHeaders());
+      const costSince = new Date().toISOString();   // 新额度规则按这之后的真实花费扣（quota-v2.mjs）；没开的人不看它
       try {
         const result = (useLLM && ENABLE_LLM)
           ? await consolidate(user.id, { force, level })
           : consolidateRuleBased(user.id);
-        billing.recordUsage(user.id, isDeepRefresh ? 'profile.deep_refresh' : 'memory.light_consolidate');
+        billing.recordUsage(user.id, isDeepRefresh ? 'profile.deep_refresh' : 'memory.light_consolidate', { costSince });
         return sendJson(res, 200, result, corsHeaders());
       } catch (e) {
         console.error('[API] Consolidation error:', e);

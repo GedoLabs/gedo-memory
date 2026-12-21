@@ -5,6 +5,7 @@
  * inviteRequired 需要读 store 的注册统计，所以是工厂。语义一字不改。
  */
 import { isCloud } from '../platform/edition.mjs';
+import { runtimeRaw } from '../platform/runtime-config.mjs';
 
 // 邀请码配置：注册邀请码以运营台「邀请码管理」动态发放为主（store.invite_codes，限次数/限期）。
 // INVITE_CODES 是可选的"常青码"env 静态名单（逗号分隔），不设置时为空——不再有固定默认码。
@@ -18,6 +19,14 @@ export const REQUIRE_INVITE = (process.env.REQUIRE_INVITE || 'false') === 'true'
 // 开放注册容量：已占用名额（注册用户 + 占着名额的预约邮箱，去重）达到该值后自动转邀请码。
 // 0 或非法值表示不限量。仅 cloud edition 生效；自托管 OSS 一律不限量。
 export const OPEN_REG_MAX_USERS = Math.max(0, Number.parseInt(process.env.OPEN_REG_MAX_USERS ?? '1000', 10) || 0);
+// 上面两个常量是起动时的 `.env` 值（旧导出名，留给旧调用方）。12-17 起两项都能在运营台开关页改（platform/runtime-config.mjs）：
+// 判定与展示一律用下面两个函数，每次现读——运营台的值盖过 `.env`，删掉运营台的值回到 `.env`。解析与上面逐字相同。
+export function requireInviteNow() {
+  return (runtimeRaw('REQUIRE_INVITE') || 'false') === 'true';
+}
+export function openRegMaxUsersNow() {
+  return Math.max(0, Number.parseInt(runtimeRaw('OPEN_REG_MAX_USERS') ?? '1000', 10) || 0);
+}
 
 
 export function createInviteRequired({ store }) {
@@ -26,9 +35,10 @@ export function createInviteRequired({ store }) {
   // （store.emailHoldsSpot）达量后照样能直接注册——占名额时已经计入容量，注册只是把预约
   // 转成账号，consumed 不变。豁免只针对容量闸；REQUIRE_INVITE 是运维的硬开关，一律要码。
   function inviteRequired(email) {
-    if (REQUIRE_INVITE) return true;
-    if (!isCloud() || OPEN_REG_MAX_USERS <= 0) return false;
-    if (store.registrationStats().consumed < OPEN_REG_MAX_USERS) return false;
+    if (requireInviteNow()) return true;
+    const cap = openRegMaxUsersNow();
+    if (!isCloud() || cap <= 0) return false;
+    if (store.registrationStats().consumed < cap) return false;
     return !(email && store.emailHoldsSpot(email));
   }
   return inviteRequired;

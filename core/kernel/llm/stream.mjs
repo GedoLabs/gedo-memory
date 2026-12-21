@@ -8,7 +8,8 @@
  *     systemText  给了就是 system 那条的整串 content（不认 _blocks 的端点读它；跨回合缓存下它比块多出本轮那一段）；没给 = 块的 text 用空行连
  *     turnContext 只认 user 消息上的非空字符串 → router 消息的 _turnContext（anthropic.provider 渲染成那条的第一个 text 块）
  *     Block  = { type: 'text', text } | { type: 'tool_use', id, name, input } | { type: 'tool_result', tool_use_id, content, is_error? }（图片块原样穿过）
- *     ToolSpec 取 name / description / input_schema（运行时 tools.mjs 的 scope / classify / execute 不下发）
+ *     ToolSpec 取 name / description / input_schema（运行时 tools.mjs 的 scope / classify / execute 不下发）；`defer: true`（这件可以收起，
+ *              工具表二段式 ./tool-defer.mjs）原样带下去，收不收由 provider 定。system 块上的 `deferIndex: true` 同理带下去
  *   LlmEvent = { type: 'text', text } | { type: 'thinking', thinking } | { type: 'tool_use', id, name, input }
  *            | { type: 'stop', reason: 'end' | 'tool_use' | 'max_tokens' | 'refusal', usage: { input_tokens, output_tokens, … } }
  *
@@ -24,7 +25,8 @@
  *   · error 块 → 抛 Error（code 'llm_error'）；aborted → 抛 name 'AbortError'（运行时据此收 aborted 终态）；
  *     activity / thinking_block 缺省丢掉（要的人用第三参开，见下）；tool_choice_softened 并进收尾的 stop（softened: true）。
  *
- * 第三个参数除 signal 外还认 dialect（方言补丁，见 router.withDialect）与 options（额外的 provider options，覆盖任务定义的）——
+ * 第三个参数除 signal 外还认 dialect（方言补丁，见 router.withDialect）与 options（额外的 provider options，覆盖任务定义的）、
+ * ledger / attribution（路由出口的用量账，./ledger.mjs：attribution 是这一轮记在谁、哪一项名下；成本行要留在调用方那一行的带 ledger: 'caller'）——
  * 契约只要求 signal，多的是给 chat / avatar 这类知道自己要什么的调用方。
  * activity: true 时把端点的心跳块 { type: 'activity' } 透出来（语音回合的 12 秒停摆看门狗靠它：大卡片写参数超过 12 秒不被误杀）；
  * 缺省丢掉，别的消费方不变（chat 车道 11-03 点名）。
@@ -65,7 +67,7 @@ export function toRouterMessages(request) {
       if (typeof b.text !== 'string') throw new TypeError(`llm.stream: system[${i}].text must be a string`);
       return b.text.length > 0;
     })
-    .map((b) => ({ text: b.text, ...(b.cache ? { cache: true } : {}) }));
+    .map((b) => ({ text: b.text, ...(b.cache ? { cache: true } : {}), ...(b.deferIndex ? { deferIndex: true } : {}) }));
   // systemText（11-16 runtime 点名）：给了就作整串 content——跨回合缓存下 _blocks 是 stable + session，整串是 stable + volatile，
   // 不认 _blocks 的端点（OpenAI / gedo）读整串；没给照旧用块的 text 连起来。没有块却给了 systemText：只出整串、不带 _blocks
   const systemText = typeof request.systemText === 'string' && request.systemText.length ? request.systemText : null;
@@ -83,7 +85,7 @@ export function toRouterMessages(request) {
   return out;
 }
 
-/** ToolSpec[] → provider 认的工具声明（只带 name / description / input_schema；两家 provider 的 _convertTool 都认这形）。 */
+/** ToolSpec[] → provider 认的工具声明（只带 name / description / input_schema 与收起标记 defer；两家 provider 的 _convertTool 都认这形）。 */
 export function toRouterTools(tools) {
   if (tools == null) return [];
   if (!Array.isArray(tools)) throw new TypeError('llm.stream: request.tools must be an array');
@@ -93,6 +95,7 @@ export function toRouterTools(tools) {
       name: t.name,
       description: typeof t.description === 'string' ? t.description : '',
       input_schema: t.input_schema || t.parameters || { type: 'object', properties: {} },
+      ...(t.defer === true ? { defer: true } : {}),
     };
   });
 }
@@ -142,7 +145,7 @@ function usageOut(acc) {
  */
 export function createStream(router) {
   if (!router || typeof router.streamTask !== 'function') throw new TypeError('llm.createStream: router with streamTask() is required');
-  return async function* stream(task, request, { signal = null, dialect, options: extra, activity = false, thinkingBlocks = false } = {}) {
+  return async function* stream(task, request, { signal = null, dialect, options: extra, activity = false, thinkingBlocks = false, ledger, attribution } = {}) {
     if (typeof task !== 'string' || !task.trim()) throw new TypeError('llm.stream: task name is required');
     const messages = toRouterMessages(request);
     const tools = toRouterTools(request.tools);
@@ -161,7 +164,9 @@ export function createStream(router) {
     let sawToolUse = false;
     let softened = null;
 
-    for await (const ev of router.streamTask(task, messages, { options })) {
+    // 记账（./ledger.mjs）：attribution 是 { userId?, feature? }；成本行要留在调用方那一行的带 ledger: 'caller'（路由不交 sink）
+    const ledgerOpts = { ...(ledger ? { ledger } : {}), ...(attribution && typeof attribution === 'object' ? { attribution } : {}) };
+    for await (const ev of router.streamTask(task, messages, { options, ...ledgerOpts })) {
       switch (ev?.type) {
         case 'text':
           if (ev.text) yield { type: 'text', text: ev.text };

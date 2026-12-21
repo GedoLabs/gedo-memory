@@ -97,7 +97,7 @@ const SEMANTIC_CONSOLIDATION_PROMPT = `你是一个 PCP（持续认知画像）�
 
 规则：
 1. 保留已有信息，除非新记忆明确否定旧信息
-2. 发现矛盾时，不要覆写旧值，而是在 conflicts 数组中记录冲突
+2. 发现矛盾时，不要覆写旧值，而是在 conflicts 数组中记录冲突；evidence 必须是支撑该字段变更的记忆原句（可摘录），禁止塞整批记忆或无关字段的句子；没有对口原句就不要报这条 conflict
 3. 仅当 impact > 0.7 的事件才加入 milestone_events
 4. 新增从记忆中推断出的技能、特质、模式
 5. 各维度 summary 简洁有力（一两句话）
@@ -780,15 +780,20 @@ async function consolidateSemanticMemory(userId, episodes, router) {
   }
 
   // Handle conflicts
+  // 原话只挂「这条字段变更」的 evidence，禁止把本批 episode 全文贴到每条 conflict 上
+  // （否则无关字段会共用同一段原话，收件箱看起来像两件独立的事有因果）。
   let conflictsDetected = 0;
   if (parsed.conflicts?.length > 0) {
     for (const conflict of parsed.conflicts) {
+      const evidence = typeof conflict.evidence === 'string' && conflict.evidence.trim()
+        ? conflict.evidence.trim().slice(0, 500)
+        : null;
       addConflict(userId, {
         field: conflict.field,
         old_value: conflict.old_value,
         new_value: conflict.new_value,
-        old_evidence: conflict.evidence || null,
-        new_evidence: episodeTexts.slice(0, 200),
+        old_evidence: null,
+        new_evidence: evidence,
       });
       conflictsDetected++;
     }

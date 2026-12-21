@@ -81,6 +81,48 @@ export function banRecord(user, now = Date.now()) {
   };
 }
 
+// ── 违规注销的邮箱不能重注册──────────────────
+// 此刻因违规被封的账号注销时（本人注销、运营代为注销都算）留一条「墓碑」：规范化邮箱的带密钥哈希（identity/ban.mjs 的
+// emailTombstoneKey，不留明文）、封禁原因类别、封禁日期与到期日。建号的各条路建号前查它，命中就当被封账号拒（同一个 403、同一封停用通知、
+// 同一个申诉入口）。墓碑行住 account 的 emailTombstones（共享集合，没有 user_id）。其余原因停用后注销的不留，照旧能重新注册。
+
+/** 留墓碑的原因类别（违规）：`other` 不算——它要求写说明、什么都可能是，不拿它挡人重新注册。 */
+export const TOMBSTONE_BAN_REASONS = Object.freeze(['security_abuse', 'spam', 'fraud', 'harmful_content']);
+
+/**
+ * 这个账号注销时要不要留墓碑；要的话回墓碑的内容（不含邮箱）。此刻封着、原因在 TOMBSTONE_BAN_REASONS 里才留。
+ * 墓碑跟原封禁同时到期（ban_until；null＝永久）。
+ * @returns {{ reason: string, banned_at: string|null, until: string|null } | null}
+ */
+export function tombstoneFromBan(user, now = Date.now()) {
+  if (!isBanned(user, now)) return null;
+  if (!TOMBSTONE_BAN_REASONS.includes(user.ban_reason)) return null;
+  return { reason: user.ban_reason, banned_at: user.banned_at || null, until: user.ban_until || null };
+}
+
+/** 墓碑此刻还算不算数（until 过了就不算；写坏了按算数——与 isBanned 同一个方向）。 */
+export function tombstoneActive(row, now = Date.now()) {
+  if (!row) return false;
+  if (!row.until) return true;
+  const t = Date.parse(row.until);
+  return !Number.isFinite(t) || now < t;
+}
+
+/**
+ * 把墓碑行变成「被封账号」的形状，建号路拿它走被封账号那一套：bannedBody(…) 的 403、停用通知信。
+ * 没有 id、没有邮箱、没有名字——人已经删了，只剩原因与期限。
+ */
+export function tombstoneAsBanned(row) {
+  if (!row) return null;
+  return { id: null, email: null, display_name: null, banned_at: row.banned_at || row.created_at || null, ban_until: row.until || null, ban_reason: row.reason || 'other', tombstone: true };
+}
+
+/** 运营台看的那一份：原因、封禁日期、到期、留下的时间（没有哈希）。 */
+export function tombstoneView(row) {
+  if (!row) return null;
+  return { reason: row.reason || null, banned_at: row.banned_at || null, until: row.until || null, created_at: row.created_at || null };
+}
+
 /**
  * 邮箱规范化（只用来判「这个邮箱是不是一个被封账号的」，不改存储里的邮箱）：
  * 去首尾空格、小写、去掉结尾的点；本地部分去掉 `+` 之后的；gmail.com / googlemail.com 再去掉本地部分的点、

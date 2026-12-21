@@ -25,5 +25,10 @@ export { createUsageAccumulator, normalizeUsage } from './usage-accumulator.mjs'
 export { registerStrictSchema, strictSchemaFor } from './strict-schemas.mjs';
 export { registerKeyProvider } from './key-provider.mjs';
 export { stream, createStream } from './stream.mjs';
+// 新写（12-13，统计计划第 4 步）：路由出口的用量账——sink 由组合根登记（account 落一行），归属经 withUsageAttribution / opts.attribution
+export { registerUsageLedger, withUsageAttribution, currentUsageAttribution, estimateTokensFromText, LEDGER_CALLER, meterUsage, METER_KINDS, meterEmbedding, EMBED_FEATURE } from './ledger.mjs';
 // GET /v1/llm/status（旧 domains/llm/routes.mjs）：组合根经 kernel.llm.createRoutes() 挂（11-10 真组合时补上门面）
 export { createRoutes as createLlmRoutes } from './routes.mjs';
+// 新写：工具表二段式——编排层打 defer 标、执行 load_tools、看灰度 TOOL_DEFER_USERS 用这几件
+export { LOAD_TOOLS, DEFER_MARK, toolReferenceContent, isToolReferenceContent, toolDeferFor } from './tool-defer.mjs';
+export { supportsToolDefer } from './lanes.mjs';

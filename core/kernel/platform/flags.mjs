@@ -27,6 +27,8 @@
  *   if (isEnabled('FEATURE_GENUI_V1', userId)) { ... }
  */
 import { inRollout } from './rollout.mjs';
+import { runtimeEnv, runtimeRaw } from './runtime-config.mjs';
+import { Store } from '../store/index.mjs';
 
 const ENV_FLAGS = {
   FEATURE_CHAT_FIRST_UI:   process.env.FEATURE_CHAT_FIRST_UI   !== 'false',
@@ -125,8 +127,20 @@ export function isEnabled(flag, userId) {
     const overrides = _userOverrides.get(userId);
     if (flag in overrides) return overrides[flag];
   }
+  if (ENV_FLAGS[flag]) return true;
+  const list = FLAG_ROLLOUT_LISTS[flag];
+  if (list && userId) return inRollout(runtimeRaw(list), { id: userId }, { emailOf: emailOfUser });
   return ENV_FLAGS[flag] ?? false;
 }
+
+/**
+ * 全局开关关着时，按人开的名单（12-17 运营台开关页，platform/runtime-config.mjs：运营台的值盖过 `.env`、每次现读）。
+ * 写法同其他灰度名单（id / 邮箱 / `*` / `beta`）。FEATURE_PERSONA_CALL 按**主人**的 id 判，所以名单写主人。
+ */
+const FLAG_ROLLOUT_LISTS = Object.freeze({ FEATURE_PERSONA_CALL: 'PERSONA_CALL_USERS' });
+const emailOfUser = (userId) => {
+  try { return Store().getUserById?.(String(userId))?.email || ''; } catch { return ''; }
+};
 
 /**
  * Return all flags enabled for a given user (for /v1/me/flags endpoint).
@@ -135,6 +149,7 @@ export function isEnabled(flag, userId) {
  */
 export function getAllFlags(userId) {
   const result = { ...ENV_FLAGS };
+  if (userId) for (const flag of Object.keys(FLAG_ROLLOUT_LISTS)) if (!result[flag]) result[flag] = isEnabled(flag, userId);
   if (userId && _userOverrides.has(userId)) {
     Object.assign(result, _userOverrides.get(userId));
   }
@@ -149,12 +164,13 @@ export function getAllFlags(userId) {
  *     口径与 `CALL_V2_USERS` / `TWIN_V2_USERS` 一致（lib/rollout.mjs）。
  *
  * 名单**每次调用现读 env**，不进上面那张 import 时就算死的表：改名单不用改代码，测试也切得动。
+ * 缺省读运行时视图（12-17）：运营台开关页改了名单，最多一个快照周期（30 秒）就按新名单判。
  *
  * @param {{ id?: string, email?: string } | null | undefined} user
  * @param {Record<string, string|undefined>} [env]
  * @returns {boolean}
  */
-export function shellV3For(user, env = process.env) {
+export function shellV3For(user, env = runtimeEnv()) {
   if (!user) return false;
   if (isEnabled('FEATURE_SHELL_V3', user.id)) return true;
   return inRollout(env.SHELL_V3_USERS, user);

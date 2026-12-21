@@ -268,6 +268,14 @@ function chunkDateLine(at) {
   return `这段对话发生在 ${day}（不是今天）。里面的「昨天」「下个月」「明年」按这一天换算成具体日期写进 content；已经过去的计划不要写成将来时。`;
 }
 
+/**
+ * 带计量器的抽取由调用方自己记账（recordExtractUsage 按资料 source_id 记 token 与成本、按块数算摄取预算）：那一次调用带
+ * ledger 'caller'，路由出口不再记一行（统计计划第 4 步「同一次调用不记两遍」；它没交回 usage 的那几次路由照记）。没计量器的（预览）照常由路由记。
+ */
+function meterLedger(meter) {
+  return meter ? { ledger: 'caller' } : undefined;
+}
+
 /** 块级抽取（导入管线；外部会话写入的「只当候选」那一档也用它，记忆即服务 §3.4）。 */
 export async function extractFromChunk(kind, chunkText, lang, existingSample, { mail = false, coding = false, chat = null, at = null, adopted = true, meter = null } = {}) {
   const llm = getLLMRouter();
@@ -276,7 +284,7 @@ export async function extractFromChunk(kind, chunkText, lang, existingSample, { 
     const response = await llm.runTask('memory.import.doc', [
       { role: 'system', content: chatSystemPrompt(lang, existingSample, boundary, chat) },
       { role: 'user', content: `<<<CHAT_${boundary}>>>\n${chunkText.slice(0, 6000)}\n<<<END_CHAT_${boundary}>>>` },
-    ]);
+    ], meterLedger(meter));
     meter?.add(response);
     const parsed = response.json;
     return Array.isArray(parsed) ? parsed.slice(0, MAX_EXTRACT_PER_CHUNK) : [];
@@ -286,7 +294,7 @@ export async function extractFromChunk(kind, chunkText, lang, existingSample, { 
     const response = await llm.runTask('memory.import.doc', [
       { role: 'system', content: mailSystemPrompt(lang, existingSample, boundary) },
       { role: 'user', content: `<<<MAIL_${boundary}>>>\n${chunkText.slice(0, 6000)}\n<<<END_MAIL_${boundary}>>>` },
-    ]);
+    ], meterLedger(meter));
     meter?.add(response);
     const parsed = response.json;
     return Array.isArray(parsed) ? parsed.slice(0, MAX_EXTRACT_PER_CHUNK) : [];
@@ -302,7 +310,7 @@ export async function extractFromChunk(kind, chunkText, lang, existingSample, { 
   const response = await llm.runTask(taskId, [
     { role: 'system', content: system },
     { role: 'user', content: chunkText.slice(0, 6000) },
-  ]);
+  ], meterLedger(meter));
   // 导入成本（12-06）：这一次调用的用量记进计量器（只有跑通的调用有；解析失败抛错的那次不算）
   meter?.add(response);
   const parsed = response.json;

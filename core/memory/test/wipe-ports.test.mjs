@@ -76,13 +76,24 @@ describe('wipe', () => {
 });
 
 describe('交给 account 的端口', () => {
-  it('形状：只给 account；usageCounts 一个方法、activitySources 三个', () => {
+  it('形状：只给 account；usageCounts 一个方法、activitySources 三个、dataExport 一个（12-13 代为导出）', () => {
     const p = createPorts(t.host);
     expect(Object.keys(p)).toEqual(['account']);
-    expect(Object.keys(p.account).sort()).toEqual(['activitySources', 'usageCounts']);
+    expect(Object.keys(p.account).sort()).toEqual(['activitySources', 'dataExport', 'usageCounts']);
+    expect(Object.keys(p.account.dataExport)).toEqual(['build']);
     expect(Object.keys(p.account.usageCounts)).toEqual([...ACCOUNT_USAGE_METHODS]);
     expect(Object.keys(p.account.activitySources)).toEqual([...ACCOUNT_ACTIVITY_METHODS]);
     expect(() => createPorts()).toThrow(/host is required/);
+  });
+
+  it('dataExport.build 就是本人导出那一个 buildPack：同一个人、同一组参数，包里的统计一样', async () => {
+    seed('wp-export', 2);
+    const { buildPack } = await import('../src/gmp/exporter.mjs');
+    const viaPort = await createPorts(t.host).account.dataExport.build('wp-export', { conversations: false, tz: 'UTC' });
+    const direct = await buildPack('wp-export', { conversations: false, tz: 'UTC' });
+    expect(viaPort.manifest.stats).toEqual(direct.manifest.stats);
+    expect(viaPort.filename).toBe(direct.filename);
+    expect(Buffer.isBuffer(viaPort.buffer) && viaPort.buffer.length > 0).toBe(true);
   });
 
   it('memoryItems 数含被排除的；没有记忆的人是 0', () => {
