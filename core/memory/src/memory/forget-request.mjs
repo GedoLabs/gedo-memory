@@ -25,8 +25,8 @@ import { getMemoryStore } from './store/index.mjs';
 import { setEpisodeFlag, tokenizeForSearch } from './memory-file.service.mjs';
 import { isNearDuplicate } from '../lib/dedup.mjs';
 import { forget, unforget } from './forgotten.mjs';
-import { hideRawSources, unhideRawSources } from './raw-hidden.mjs';
-import { deleteEpisodeWithHistory } from './capture.mjs';
+import { dropForgotten, hideRawSources, noteForgotten, notedForgets, unhideRawSources } from './raw-hidden.mjs';
+import { deleteEpisodeWithHistory, olderVersionsOf } from './capture.mjs';
 import { episodeFingerprint } from './types.mjs';
 import { recallEpisodes } from './recall.mjs';
 import { modelSimFloor, currentEmbeddingModel } from './relevance-cutoff.mjs';
@@ -362,6 +362,20 @@ function completeByTerms(out, cands, chosen) {
 }
 
 /**
+ * 忘掉的这几条，在对话里可能写着哪几个编号：改过的每一版各有一个；「记住……」那次的回执写的是旧那一套（legacy_item_id）；
+ * 等你确认的那一行写的是采集的。记下来，过了撤销时限翻历史时按它去掉（raw-hidden 的 forgotten）。
+ */
+function noteCopies(userId, receipt) {
+  const { episode_ids: asked = [], raw_ids: raws = [], undo_until: until } = receipt.payload;
+  const all = getMemoryStore().listEpisodes(userId, { limit: 100000, includeExcluded: true, includeSuperseded: true }) || [];
+  const eps = [...all.filter((ep) => asked.includes(ep.id)), ...asked.flatMap((id) => olderVersionsOf(all, id))];
+  const versions = new Set([...asked, ...eps.map((ep) => ep.id)]);
+  const receipts = store.listCaptures(userId, { limit: Infinity, maxAgeDays: 36500 }).filter((c) => versions.has(c.episode_id));
+  const ids = [...versions, ...raws, ...eps.map((ep) => ep.legacy_item_id), ...receipts.flatMap((c) => [c.id, c.memory_item_id])];
+  noteForgotten(userId, receipt.id, [...new Set(ids.filter(Boolean))], until);
+}
+
+/**
  * 立刻遗忘（可撤销）。
  * @param {{ id: string }} user
  * @param {object} opts
@@ -398,7 +412,7 @@ export function applyForget(user, { episodeIds = [], conversationId = null, turn
   const rawIds = raws.map((r) => String(r.id));
   const capture = store.createCapture(userId, {
     kind: FORGET_KIND, status: 'saved', source: origin === 'extract' ? 'auto_extract' : 'chat',
-    // content 是去重键（store 的候选去重只看它）：放这一批的 id，不放正文——两次忘不同的东西不能被当成同一张回执
+    // 放这一批的 id，不放正文
     payload: {
       content: `forget:${[...ids, ...rawIds, ...recs.map((r) => `rec:${r}`)].sort().join(',')}`,
       episode_ids: ids, raw_ids: rawIds, record_ids: recs, count: ids.length + rawIds.length + recs.length + entIds.length + entFacts.length,
@@ -410,6 +424,9 @@ export function applyForget(user, { episodeIds = [], conversationId = null, turn
     conversation_id: conversationId, turn_id: turnId, inbox: false,
   });
   if (capture) publish('memory.forgotten', { user_id: userId, capture_id: capture.id, episode_ids: ids, record_ids: recs, mode, undo_until: capture.payload?.undo_until ?? null }); // @memory-event
+  if (capture && mode !== 'suppress') {
+    try { noteCopies(userId, capture); } catch (e) { console.warn('[forget-request] note copies failed:', e?.message || e); }
+  }
   // 原文条目：按条目自己的证据（会话 + 链路号）记进 raw-hidden 账本
   if (capture) {
     for (const r of raws) {
@@ -493,7 +510,7 @@ export function undoForget(user, capture) {
     setEpisodeFlag(userId, ep.id, { ai_excluded: false }, { actor: 'user' });
     try { unforget(userId, { type: ep.type, contentRaw: ep.content_raw }); } catch { /* 指纹撤不掉不阻断撤销 */ }
   }
-  try { unhideRawSources(userId, requestKey(capture.id)); } catch { /* 同上 */ }
+  try { unhideRawSources(userId, requestKey(capture.id)); dropForgotten(userId, capture.id); } catch { /* 同上 */ }
   for (const rid of capture.payload?.raw_ids || []) {
     try { unhideRawSources(userId, rawKey(capture.id, rid)); } catch { /* 同上 */ }
   }
@@ -520,8 +537,13 @@ export function undoForget(user, capture) {
  */
 export function finalizeForgets(userId, { now = Date.now() } = {}) {
   const out = { finalized: 0, deleted: 0 };
-  const due = store.listCaptures(userId, { status: 'saved', kind: FORGET_KIND, limit: 1000, maxAgeDays: 36500 })
-    .filter((c) => !c.payload?.finalized && Date.parse(c.created_at || '') + FORGET_UNDO_MS <= now);
+  const receipts = store.listCaptures(userId, { status: 'saved', kind: FORGET_KIND, limit: 1000, maxAgeDays: 36500 });
+  // 12-24 以前忘掉的、当时没记成的：补上。要赶在真删之前，删完就找不到旧版本了
+  const noted = receipts.length ? notedForgets(userId) : null;
+  for (const c of receipts.filter((r) => r.payload?.mode !== 'suppress' && !noted.has(r.id))) {
+    try { noteCopies(userId, c); } catch (e) { console.warn('[forget-request] note copies failed:', e?.message || e); }
+  }
+  const due = receipts.filter((c) => !c.payload?.finalized && Date.parse(c.created_at || '') + FORGET_UNDO_MS <= now);
   for (const c of due) {
     // 「以后别提」只挡不删：标定案，碎片留着（AI 读不到，记忆页看得到）
     const ids = c.payload?.mode === 'suppress' ? [] : (c.payload?.episode_ids || []);

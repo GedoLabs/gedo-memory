@@ -9,7 +9,11 @@
  *
  * 只做账本，不碰原文本身：原文条目一条不删（删对话才删），读的时候按这本账挡。
  *   data/memories/{uid}/raw/hidden.json
- *   { episodes: { [episodeId]: { reason: 'deleted'|'ai_excluded', refs: [{ conversation_id, turn_id, hash }], at } } }
+ *   { episodes: { [episodeId]: { reason: 'deleted'|'ai_excluded', refs: [{ conversation_id, turn_id, hash }], at } },
+ *     forgotten: { [回执编号]: { until, ids } } }
+ *
+ * forgotten：说「忘掉」的那几条，对话里系统自己也抄着
+ * （查出来的、用到过的、「记住」的回执）。这里记它们在对话里可能写着的编号，过了撤销时限，翻历史时按它去掉；撤销就划掉。只有编号，没有那句话。
  *
  * 链接靠记忆的证据（evidence，kind 'turn'）：
  *   · turn_id —— 本轮链路号（10-21 起 _postProcessTurn 的证据带上它）；原文条目同一轮的用户 / 助手两条都带同一个 turn_id；
@@ -95,21 +99,45 @@ export function unhideRawSources(userId, episodeId, { onlyReason = 'ai_excluded'
   return true;
 }
 
+/** 说了「忘掉」，记一笔：对话里可能写着的编号，过了 until 才算数（那以前还能撤销）。 */
+export function noteForgotten(userId, receiptId, ids, until) {
+  const data = readLedger(userId);
+  data.forgotten = { ...data.forgotten, [receiptId]: { until, ids } };
+  writeLedger(userId, data);
+}
+
+/** 撤销了：划掉。 */
+export function dropForgotten(userId, receiptId) {
+  const data = readLedger(userId);
+  if (!data.forgotten?.[receiptId]) return;
+  delete data.forgotten[receiptId];
+  writeLedger(userId, data);
+}
+
+/** 哪几次「忘掉」已经记着了（回执编号）。 */
+export const notedForgets = (userId) => new Set(Object.keys(readLedger(userId).forgotten || {}));
+
+/** 已经真忘掉了的，在对话里可能写着的编号。每翻一次历史问一次：这本账没变过就不重读。 */
+export function forgottenCopies(userId, now = Date.now()) {
+  return new Set(hiddenRawIndex(userId).forgotten.filter((f) => !(Date.parse(f.until) > now)).flatMap((f) => f.ids));
+}
+
 /** 按文件 mtime 缓存的索引：turn 键（对话 + 链路号）与指纹键（对话 + 指纹）。 */
 const _cache = new Map();
 
 /**
- * @returns {{ turns: Set<string>, hashes: Set<string>, size: number }}
+ * @returns {{ turns: Set<string>, hashes: Set<string>, forgotten: Array<{ until: string, ids: string[] }>, size: number }}
  */
 export function hiddenRawIndex(userId) {
-  const empty = { turns: new Set(), hashes: new Set(), size: 0 };
+  const empty = { turns: new Set(), hashes: new Set(), forgotten: [], size: 0 };
   if (!userId) return empty;
   let st;
   try { st = fs.statSync(ledgerPath(userId)); } catch { _cache.delete(userId); return empty; }
   const hit = _cache.get(userId);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.index;
-  const index = { turns: new Set(), hashes: new Set(), size: 0 };
-  for (const entry of Object.values(readLedger(userId).episodes || {})) {
+  const data = readLedger(userId);
+  const index = { turns: new Set(), hashes: new Set(), forgotten: Object.values(data.forgotten || {}), size: 0 };
+  for (const entry of Object.values(data.episodes)) {
     for (const ref of entry.refs || []) {
       if (ref.turn_id) index.turns.add(`${ref.conversation_id || ''}|${ref.turn_id}`);
       if (ref.hash) index.hashes.add(`${ref.conversation_id || ''}|${ref.hash}`);
@@ -129,4 +157,4 @@ export function isRawEntryHidden(index, entry) {
   return false;
 }
 
-export default { sourceRefsOf, hideRawSources, unhideRawSources, hiddenRawIndex, isRawEntryHidden };
+export default { sourceRefsOf, hideRawSources, unhideRawSources, noteForgotten, dropForgotten, notedForgets, forgottenCopies, hiddenRawIndex, isRawEntryHidden };

@@ -11,12 +11,12 @@
  *   context         all | work | life      只给工作 / 只给生活
  *   sensitive       none | summary | full  敏感类不给 / 只给一句概括 / 给（默认不给）
  *   exclude_dims    八维里勾掉的
- *   exclude_people  图鉴里选的人（人物卡 id）
+ *   exclude_people  图鉴里选的人（人物卡 id；卡删了、并进别的卡了也照样算，见下面「名单里的人没了人物卡」）
  *   detail          verbatim | summary     原话 / 只给概括（每条只给第一句，不给出处原话）
  *
  * 三条判定规矩：
  *   · 敏感类（§7.3）：健康 / 财务 / 法律 / 他人隐私 / 精确位置 / 宗教与政治。打标（第 3b 批，模型）给了就用；
- *     没打过标的现判（下面的关键词，三语）；画像从不打标，健康 / 财务两维整维算敏感（SENSITIVE_DIMS），
+ *     没打过标的现判（下面的关键词，三语），说到身体又说不准的先按「拿不准」（sensitiveOfOwn）；画像从不打标，健康 / 财务两维整维算敏感（SENSITIVE_DIMS），
  *     生活偏好里过敏 / 轮椅 / 清真这几个受控值本身算敏感（SENSITIVE_PREFERENCE_VALUES）。
  *     **判不准的（'maybe'）按敏感处理**（§7.3、红线 6）。
  *     电话、邮箱这类 PII 不算敏感类——它们照旧由脱敏抹掉，不必整条藏起来。
@@ -118,13 +118,64 @@ export function presetOf(s, defaults = DEFAULT_SHARE) {
 
 const uniq = (arr) => [...new Set(arr)];
 
+// ── 名单里的人没了人物卡 ──────────────────────────────────────────────────────
+//
+// 名单存的是卡的编号，认正文靠卡上的名字：卡一删，名字就没处查了。所以删的那一刻把名字和别名留在名单旁边
+// （people_names: [{ id, name, aliases }]），认的时候两边都看；并进别的卡的，名单跟到并进去的那张。
+// 同一个编号可以有几条，后来的排在后面。改的时候只换编号、只往后加，不删中间的、不重排：没有钥匙时那几格是占位，
+// 挪了位置就对不上密文。名字只从卡上来，客户端发来的不算；出口一律换成 gone_people（shareForOwner）。
+
+const LOCKED = '⟨sealed⟩';   // 没有钥匙时读到的占位（lib/vault-codec.mjs 的 SENTINEL）：不当名字留
+const isPerson = (card) => (card?.entity_type ?? card?.type ?? 'person') === 'person';
+const namesOf = (p) => [p?.name, ...(Array.isArray(p?.aliases) ? p.aliases : [])].map((n) => String(n || '').trim()).filter(Boolean);
+const keptNames = (raw, ids) => (Array.isArray(raw) ? raw : []).filter((p) => p && ids.includes(p.id))
+  .map((p) => ({ id: p.id, name: p.name ?? null, aliases: Array.isArray(p.aliases) ? [...p.aliases] : [] }));
+
+/** 名单旁边留着的名字：只带还在名单里的；一个都没有就没有这一格。 */
+const withNames = (raw, ids) => { const kept = keptNames(raw, ids); return kept.length ? { people_names: kept } : {}; };
+
+/** 要删这张卡了：名单里有他就把名字留下。→ 新的一份；名单里没有他（这一份不用动）回 null。 */
+export function keepDeletedPerson(row, card, field = 'exclude_people') {
+  const names = namesOf(card).filter((n) => n !== LOCKED);
+  if (!names.length || !(row?.[field] || []).includes(card.id)) return null;
+  return { ...row, people_names: [...(row.people_names || []), { id: card.id, name: names[0], aliases: names.slice(1) }] };
+}
+
+/** 两张卡并成一张了：名单跟到并进去的那张；并完的卡上装不下的叫法（别名有上限）留在旁边。source、target 是并之前的两张，merged 是并完的。 */
+export function followMergedPerson(row, { source, target, merged }, field = 'exclude_people') {
+  const ids = row?.[field] || [];
+  const listed = ids.includes(source.id);
+  if (!listed && !ids.includes(target.id)) return null;
+  const lost = uniq([...namesOf(source), ...namesOf(target)]).filter((n) => n !== LOCKED && !namesOf(merged).includes(n));
+  if (!listed && !lost.length) return null;
+  const kept = (row.people_names || []).map((p) => (p?.id === source.id ? { ...p, id: target.id } : p));
+  if (lost.length) kept.push({ id: target.id, name: lost[0], aliases: lost.slice(1) });
+  return { ...row, [field]: uniq(ids.map((id) => (id === source.id ? target.id : id))), ...(kept.length ? { people_names: kept } : {}) };
+}
+
+/**
+ * 给你自己看的那一份：留着的名字不带出去，换成名单里已经没有人物卡的那几位 gone_people: [{ id, name }]（一位都没有就没有这一格；
+ * 名字没留下的，name 是 null）。cards 是你的全部图鉴卡；没读到就给 null，那时不说谁没了。
+ */
+export function shareForOwner(row, cards, field = 'exclude_people') {
+  const { people_names: _names, ...rest } = row || {};
+  if (!cards) return rest;
+  const ids = row?.[field] || [];
+  const kept = keptNames(row?.people_names, ids);
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const nameOf = (id) => [byId.get(id), ...kept.filter((p) => p.id === id).reverse()].map((p) => p?.name).find((n) => n && n !== LOCKED) ?? null;
+  const gone = ids.filter((id) => !byId.has(id) || !isPerson(byId.get(id))).map((id) => ({ id, name: nameOf(id) }));
+  return gone.length ? { ...rest, gone_people: gone } : rest;
+}
+
 /**
  * 校验一份要写进去的范围（PUT 用）：认不出的值回错误码，不静默改写——你在界面上点的是什么，存的就是什么。
  * @param {object} input
- * @param {{ peopleIds?: Iterable<string> }} [opts] 你图鉴里的人物卡 id（不认识的人写不进来）
+ * @param {{ peopleIds?: Iterable<string>, current?: object }} [opts] peopleIds：你图鉴里的人物卡 id（不认识的人写不进来）；
+ *   current：现在存着的那份（readShare 读出来的）——本来就在名单里的，卡没了也认得，留着的名字跟着走
  * @returns {{ ok: true, share: object } | { ok: false, code: string }}
  */
-export function normalizeShare(input, { peopleIds, defaults = DEFAULT_SHARE } = {}) {
+export function normalizeShare(input, { peopleIds, defaults = DEFAULT_SHARE, current = null } = {}) {
   const src = input && typeof input === 'object' ? input : {};
   const world = isWorldDefaults(defaults);
   if (src.preset !== undefined && !SHARE_PRESETS.includes(src.preset)) return { ok: false, code: 'bad_preset' };
@@ -138,7 +189,7 @@ export function normalizeShare(input, { peopleIds, defaults = DEFAULT_SHARE } = 
   if (!Array.isArray(dims) || dims.some((d) => !LIFE_DIMENSIONS.includes(d))) return { ok: false, code: 'bad_dims' };
   const people = src.exclude_people ?? [];
   if (!Array.isArray(people) || people.length > 50) return { ok: false, code: 'bad_people' };
-  const known = peopleIds ? new Set(peopleIds) : null;
+  const known = peopleIds ? new Set([...peopleIds, ...(current?.exclude_people || [])]) : null;
   if (people.some((p) => typeof p !== 'string' || (known && !known.has(p)))) return { ok: false, code: 'bad_people' };
   const share = { context, sensitive, exclude_dims: uniq(dims), exclude_people: uniq(people), detail };
   if (world) {
@@ -155,7 +206,7 @@ export function normalizeShare(input, { peopleIds, defaults = DEFAULT_SHARE } = 
     if (!WORLD_PLACES.includes(places)) return { ok: false, code: 'bad_places' };
     share.places = places;
   }
-  return { ok: true, share: { preset: presetOf(share, defaults), ...share } };
+  return { ok: true, share: { preset: presetOf(share, defaults), ...share, ...withNames(current?.people_names, share.exclude_people) } };
 }
 
 /**
@@ -176,7 +227,7 @@ export function readShare(raw, { defaults = DEFAULT_SHARE } = {}) {
     share.carry = readCarry(raw.carry);
     share.places = WORLD_PLACES.includes(raw.places) ? raw.places : defaults.places;
   }
-  return { preset: presetOf(share, defaults), ...share };
+  return { preset: presetOf(share, defaults), ...share, ...withNames(raw.people_names, exclude_people) };
 }
 
 /**
@@ -237,6 +288,32 @@ export function sensitiveOfText(text) {
   const s = String(text || '');
   if (!s) return [];
   return SENSITIVE_PATTERNS.filter(([, re]) => re.test(s)).map(([c]) => c);
+}
+
+// ── 你自己的东西，再多认两档（12-24）──────────────────────────────────────────
+//
+// 不并进上面那张表：世界也拿那张表判公开事实（「签证要体检」）和卡上的字，并进去会把那些事实一起丢掉。
+// 这两档只给读你的记忆、画像、目标、待办的那几处用（mcp/memory-reads.mjs）。
+//
+// 去看过、查过身体：打没打过标都算健康。此前「体检报告」「复查」认得出，「体检结果」「去体检」「checkup」认不出。
+// 「安全体检」「security checkup」说的是账号，不算；光写「健康检查」多半说的是服务，放到下一档。
+const CHECKUP_RE = /((?<!安全|账号|系统|代码|网站|仓库|项目|性能|数据库)体检|(?:去|约|预约)(?:了|好)?(?:做)?(?:个|一次)?健康检查|看医生|看大夫|看牙|约(?:了|个)?牙医|就诊|就医|看诊|问诊|急诊|复诊|挂号(?!信)|验血|抽血|检验单|核磁|B超|彩超|胃镜|肠镜|心电图|病历|(?<!security )\bcheck-?ups?\b|\b(?:annual|yearly|medical|health|dental) check ups?\b|\b(?:annual|yearly) physical\b(?! (?:inventory|count|audit))|\bphysical exam|\bblood (?:test|work|draw)|\blab results?\b|\b(?:doctor|dentist|gp)(?:['’]?s)? (?:appointment|visit)|\b(?:see|sees|seeing|saw|visit(?:ed|ing)?) (?:a|the|my) (?:doctor|dentist|gp)\b|\bMRI\b|colonoscop|ultrasound|mammogram|受診|診察|再診|健診|検診|人間ドック|血液検査|歯医者(?:に|へ|の予約))/i;
+
+// 说到身体、但光看字面说不准的（头疼、睡不好、走路不稳、a doctor）：**只在还没打标时**当「拿不准」，打了标就听模型的。
+// 打标一刻钟一轮，一轮一个账号至多 100 条：刚记下的要等一会儿，头一次接上外部 AI 的账号，旧记忆要等上几轮。
+const BODY_RE = /(医生|大夫|牙医|护士|医嘱|诊所|健康检查|药|疫苗|打针|输液|针灸|疼|痛(?!点|快)|不舒服|发烧|发热|低烧|咳嗽|感冒|流感|头晕|晕倒|呕吐|恶心|腹泻|拉肚子|便秘|便血|胸闷|心慌|心悸|气短|麻木|抽筋|浮肿|水肿|出血|贫血|皮疹|湿疹|发炎|炎症|感染|症状|睡不着|睡不好|没睡好|失眠|焦虑|情绪低落|体重|体温|心率|血脂|尿酸|结节|息肉|囊肿|甲状腺|脂肪肝|结石|肾|肝炎|肺炎|胃炎|心脏|中风|脑梗|心梗|椎间盘|前列腺|乳腺|子宫|卵巢|走路不稳|站不稳|腿脚|听不清|听力|耳背|视力|老花|健忘|痴呆|失智|阿尔茨海默|帕金森|卧床|轮椅|拐杖|助听器|备孕|试管|产检|预产期|避孕|痛经|更年期|\b(?:doctors?|physicians?|nurses?|dentists?|dental|clinics?|surgeons?|counsell?(?:ors?|ing)|pharmac(?:y|ist)|sick|ill|unwell|nauseous|dizzy|numb|sore|swollen|fever|cough(?:ing)?|flu|covid|nausea|vomiting|headaches?|migraines?|toothache|stomach ?ache|backache|aches?|aching|rash|eczema|infections?|inflammation|symptoms?|swelling|bleeding|hurts?|hurting|pills?|doses?|vaccin\w*|injections?|painkillers?|kidneys?|liver|lungs?|thyroid|nodules?|polyps?|cysts?|gallstones?|dementia|alzheimer['’]?s|parkinson['’]?s|wheelchair|bedridden|eyesight|sleepless|anxious|anxiety|burnout|menopause|ivf|x-?rays?|biops(?:y|ies))\b|\bpain(?:ful|s)?\b(?! points?\b)|\bheart (?:rate|attack|condition|disease|failure)|\ba stroke\b(?! of)|\bhearing (?:loss|aids?)\b|\b(?:hard of|trouble) hearing\b|\bbarely hear|\bpanic attack|\bburn(?:ed|t) out\b|\b(?:can['’]?t|cannot|couldn['’]?t|not|trouble|barely|unable to|able to) (?:fall a)?sleep(?:ing)?\b|\bsleep(?:s|ing)? (?:badly|poorly)\b|\b(?:lost|gained|losing|gaining) (?:\w+ ){0,2}(?:kg|kilos?|lbs?|pounds?|weight)\b|\bCT scan|医者|検査結果|看護師|クリニック|診療所|薬|注射|ワクチン|点滴|痛(?:い|み|む|く|め)|頭痛|腹痛|発熱|熱が(?:ある|出|下が)|風邪|インフル|咳|めまい|吐き気|だるい|しびれ|むくみ|出血|貧血|炎症|症状|体調|具合が悪|眠れな|寝つけな|体重|心臓|肝臓|腎臓|甲状腺|ポリープ|耳が遠|足腰|認知症|物忘れ|車椅子|補聴器|寝たきり|妊活|不妊|つわり)/i;
+
+/**
+ * **你自己的**一条东西（记忆、画像、目标、待办）落在哪些敏感类里。
+ * @param {string} text
+ * @param {{ untagged?: boolean }} [o] untagged＝它会被打标、只是还没轮到：说到身体的先按「拿不准」（'maybe'）
+ */
+export function sensitiveOfOwn(text, { untagged = false } = {}) {
+  const s = String(text || '');
+  const out = sensitiveOfText(s);
+  if (!out.includes('health') && CHECKUP_RE.test(s)) out.unshift('health');
+  if (untagged && !out.length && BODY_RE.test(s)) out.push('maybe');
+  return out;
 }
 
 /**
@@ -354,22 +431,22 @@ export function firstSentence(text, max = 80) {
 }
 
 /**
- * 被排除的人：范围里点名的 + 人物卡上标了「不让 AI 碰」的。名字（含别名，两个字以上）用来认原文里的提及。
+ * 被排除的人：范围里点名的 + 人物卡上标了「不让 AI 碰」的。名字（含别名，两个字以上）用来认原文里的提及；
+ * 卡已经没了的，用名单旁边留着的名字认。
  * @param {object} share
- * @param {Array<{id:string,name?:string,aliases?:string[],ai_excluded?:boolean}>} people 你的人物卡
+ * @param {Array<{id:string,entity_type?:string,name?:string,aliases?:string[],ai_excluded?:boolean}>} cards 你的图鉴卡：
+ *   点了名的不管现在是哪一类卡都认（改了类型、并进别的卡的也在名单里）；「不让 AI 碰」只看人物卡
  */
-export function excludedPeopleOf(share, people = []) {
+export function excludedPeopleOf(share, cards = []) {
   const ids = new Set(share?.exclude_people || []);
   const names = [];
-  for (const p of people) {
+  const add = (p) => names.push(...namesOf(p).filter((n) => n.length >= 2));
+  for (const p of cards) {
     if (!p) continue;
-    if (p.ai_excluded === true) ids.add(p.id);
-    if (!ids.has(p.id)) continue;
-    for (const n of [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])]) {
-      const t = String(n || '').trim();
-      if (t.length >= 2) names.push(t);
-    }
+    if (p.ai_excluded === true && isPerson(p)) ids.add(p.id);
+    if (ids.has(p.id)) add(p);
   }
+  for (const p of share?.people_names || []) if (p && ids.has(p.id)) add(p);
   return { ids, names: uniq(names) };
 }
 

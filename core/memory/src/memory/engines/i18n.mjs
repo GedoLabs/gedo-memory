@@ -31,7 +31,7 @@ export function langOf(userId) {
 const ZH = {
   dim: {
     health: '健康', career: '事业', family: '家庭', finance: '财务',
-    growth: '成长', social: '社交', hobby: '兴趣', self_realization: '自我实现',
+    growth: '学习', social: '社交', hobby: '兴趣', self_realization: '自我实现',
   },
   mode: { planning: '规划中', executing: '专注执行', reflecting: '复盘中', exploring: '探索中', idle: '暂歇' },
   energy: { high: '精力充沛', medium: '状态平稳', low: '精力偏低' },
@@ -48,7 +48,7 @@ const ZH = {
 const EN = {
   dim: {
     health: 'Health', career: 'Career', family: 'Family', finance: 'Finance',
-    growth: 'Growth', social: 'Social', hobby: 'Hobby', self_realization: 'Self-realization',
+    growth: 'Learning', social: 'Social', hobby: 'Hobby', self_realization: 'Self-realization',
   },
   mode: { planning: 'Planning', executing: 'Focused execution', reflecting: 'Reflecting', exploring: 'Exploring', idle: 'Idle' },
   energy: { high: 'Energized', medium: 'Steady', low: 'Low energy' },
@@ -65,7 +65,7 @@ const EN = {
 const JA = {
   dim: {
     health: '健康', career: 'キャリア', family: '家族', finance: 'お金',
-    growth: '成長', social: '人づきあい', hobby: '趣味', self_realization: '自己実現',
+    growth: '学び', social: '人づきあい', hobby: '趣味', self_realization: '自己実現',
   },
   mode: { planning: '計画中', executing: '集中して実行', reflecting: '振り返り中', exploring: '模索中', idle: '小休止' },
   energy: { high: '充実', medium: '安定', low: '低め' },
@@ -190,6 +190,9 @@ export function isIdentityBaselineChange(str) {
   return Object.values(IDENTITY_SENTINELS).some((s) => s.firstModel === str || s.noChange === str);
 }
 
+/** 改过对外叫法的维度：旧名 → 键（growth 2026-12-23 由「成长」改叫「学习」）。只给 currentLabel 认旧标签用。 */
+const FORMER_DIM_NAMES = { zh: { 成长: 'growth' }, en: { Growth: 'growth' }, ja: { 成長: 'growth' } };
+
 /** Identity-engine copy (labels for strengths/weaknesses/changes). Pass 'zh' | 'en'. */
 export function identityText(lang) {
   const zh = lang === 'zh';
@@ -201,6 +204,7 @@ export function identityText(lang) {
   const FIELD_EN = { growth_stage: 'Growth stage', decision_style: 'Decision style', risk_tendency: 'Risk tendency', strengths: 'Strengths', weaknesses: 'Areas to grow' };
   const FIELD_JA = { growth_stage: '成長段階', decision_style: '意思決定スタイル', risk_tendency: 'リスク傾向', strengths: '強み', weaknesses: '伸びしろ' };
   const field = (f) => (zh ? (FIELD_ZH[f] || f) : ja ? (FIELD_JA[f] || f) : (FIELD_EN[f] || f));
+  const needsWork = (dimLabel) => t(`${dimLabel}待加强`, `${dimLabel} needs work`, `${dimLabel}は要強化`);
   return {
     join,
     firstModel: S.firstModel,
@@ -216,7 +220,20 @@ export function identityText(lang) {
     goalPrefAdded: (items) => t(`目标偏好新增：${join(items)}`, `New goal preferences: ${join(items)}`, `目標の傾向に追加：${join(items)}`),
     // strength label: "Career (Figma, UX research)" / "事业（Figma、UX research）"
     skillParen: (skills) => (skills.length ? t(`（${skills.slice(0, 2).join('、')}）`, ` (${skills.slice(0, 2).join(', ')})`, `（${skills.slice(0, 2).join('、')}）`) : ''),
-    needsWork: (dimLabel) => t(`${dimLabel}待加强`, `${dimLabel} needs work`, `${dimLabel}は要強化`),
+    needsWork,
+    /**
+     * 上一版身份模型里存着的标签 → 现在的叫法。合并按标签文字认同一条，维度改名后不先换过来，旧名那条会和新名那条并排留着。
+     * 只认引擎自己拼的三种形状（「成长」「成长（写作）」「成长待加强」），用户和模型写的自由标签原样返回。
+     */
+    currentLabel: (label) => {
+      if (typeof label !== 'string') return label;
+      for (const [was, key] of Object.entries(FORMER_DIM_NAMES[lang] || FORMER_DIM_NAMES.en)) {
+        const now = (LABELS[lang] || EN).dim[key];
+        if (label === needsWork(was)) return needsWork(now);
+        if (label === was || label.startsWith(t(`${was}（`, `${was} (`, `${was}（`))) return `${now}${label.slice(was.length)}`;
+      }
+      return label;
+    },
   };
 }
 

@@ -21,6 +21,7 @@ import * as events from './events/index.mjs';
 import * as jobs from './jobs/index.mjs';
 import * as http from './http/index.mjs';
 import * as notifyMod from './notify/index.mjs';
+import * as pushMod from './notify/push-delivery.service.mjs';
 import * as comms from './comms/index.mjs';
 import * as identity from './identity/index.mjs';
 import { createEmailCodes } from './identity/email-codes.mjs';
@@ -30,6 +31,7 @@ import * as Metrics from './platform/metrics.mjs';
 import { log as baseLog } from './platform/log.mjs';
 import { writeUploadBlob, readUploadBuffer, deleteUploadBlob } from './platform/upload-blobs.mjs';
 import { registerNotifyStoreSlice } from './notify/store.slice.mjs';
+import { registerRuntimeConfigStoreSlice, bindRuntimeConfigSource } from './platform/runtime-config.mjs';
 
 export const KERNEL_VERSION = 1;
 
@@ -70,6 +72,12 @@ export async function createKernel({ config = {}, vaultMode = process.env.VAULT_
   // 内核自己的切片（通知收件箱 / 推送设备 / 投递审计）装进引擎；模块的切片由组合根按 manifest 装
   // notifySlice: false——换装期旧进程里建门面（阶段 B）：通知那几张表还归旧树的 legacy 切片，这里再登记一份就是「两个切片拥有同一个集合」
   if (notifySlice) registerNotifyStoreSlice(store);
+  // 运行时配置（运营台开关页，platform/runtime-config.mjs）同法：内核自己的一张表，读源交给引擎。换装期旧进程里这张表归旧树的
+  // legacy 切片、读源由旧 server.mjs 交，所以与通知一起跟着 notifySlice 走
+  if (notifySlice) {
+    registerRuntimeConfigStoreSlice(store);
+    bindRuntimeConfigSource(() => store.Store().listRuntimeConfig());
+  }
 
   // 会话守卫：config.jwtSecret（否则 JWT_SECRET）；没配就不装，模块取 identity.requireUser 会是 undefined、路由装配当场报错而不是放行
   const jwtSecret = config.jwtSecret ?? process.env.JWT_SECRET ?? null;
@@ -163,9 +171,31 @@ export async function createKernel({ config = {}, vaultMode = process.env.VAULT_
       },
       async embed(texts) { const list = Array.isArray(texts) ? texts : [texts]; return router().embedBatch(list); },
       registerKeyProvider: llm.registerKeyProvider,
+      /**
+       * 路由出口的用量账（12-13，llm/ledger.mjs）：registerUsageLedger(sink) 由组合根登记（account 落一行用量）；
+       * withUsageAttribution({ userId, feature }, fn) 让 fn 里发出的模型调用记在那个人 / 那一项名下（批任务替人跑、给后台调用起功能名）。
+       * 单次调用也可以在 complete / stream 的 opts 上带 attribution；成本行要留在调用方那一行的（导入抽取、世界）带 ledger: 'caller'，路由不交 sink。
+       */
+      registerUsageLedger: llm.registerUsageLedger,
+      withUsageAttribution: llm.withUsageAttribution,
+      /** 这一段不用自带的钥匙（llm/router.mjs）：通话给 { connectionOnly: true }，对话里「这一句用 Gedo 的模型」不给 */
+      withoutOwnKeys: llm.withoutOwnKeys,
+      /** (userId) → 这个人的对话此刻会不会发到第三方接入（connect 据此不给日历工具） */
+      connectionInUse: llm.connectionInUse,
+      /**
+       * 模型以外的出站花费（12-13 第 4 步 ②，llm/ledger.mjs meterUsage）：meter({ kind, provider, model, quantity, unit, costUsd?, estimated?, userId?, feature? })
+       * kind ∈ stt / tts / transport / carrier / search / browser / image；交给同一个 sink，account 按价目表折成本、只记成本不记点。归属同上。
+       */
+      meter: llm.meterUsage,
+      /**
+       * 嵌入的成本行（12-18，运营台 4c；llm/ledger.mjs meterEmbedding）：meterEmbedding({ provider, model, texts, usage?, local?, userId?, feature? })——
+       * 一次请求一行（批量也是一行），没回用量按 estimateTokensFromText 估；只记成本不记点。router.embed / embedBatch 自己记；
+       * 不经 router 的嵌入端点（记忆引擎的 embedding-providers）调它。归属同上，功能名缺省 memory.embed。
+       */
+      meterEmbedding: llm.meterEmbedding,
       registerTasks: llm.registerLlmTasks, listTasks: llm.listTasks,
       registerStrictSchema: llm.registerStrictSchema, strictSchemaFor: llm.strictSchemaFor,
-      providers: { AnthropicProvider: llm.AnthropicProvider, ClaudeFastProvider: llm.ClaudeFastProvider, OpenAIEnhancedProvider: llm.OpenAIEnhancedProvider, claudeFastLaneEnabled: llm.claudeFastLaneEnabled },
+      providers: { AnthropicProvider: llm.AnthropicProvider, ClaudeFastProvider: llm.ClaudeFastProvider, OpenAIEnhancedProvider: llm.OpenAIEnhancedProvider, claudeFastLaneEnabled: llm.claudeFastLaneEnabled, createConnectionProvider: llm.createConnectionProvider, createConnectionFetch: llm.createConnectionFetch, ownKeysBypassed: llm.ownKeysBypassed },
       router,
       /** 图像模型（生成 / 编辑）：第一次用到才建；没配就按旧树「没配图像模型」抛 */
       get image() { return (_image ??= llm.createImageProvider({})); },
@@ -196,7 +226,7 @@ export async function createKernel({ config = {}, vaultMode = process.env.VAULT_
       sendError: (res, status, code, message, headers) => http.sendJson(res, status, { error: code, ...(message ? { message } : {}) }, headers),
       readBody: http.readJsonBody, readJsonBody: http.readJsonBody, readFormOrJsonBody: http.readFormOrJsonBody, readBodyBuffer: http.readBodyBuffer, readBodyToTempFile: http.readBodyToTempFile,
       sse: { begin: http.beginSSE, send: http.sendSSE, active: http.activeSseConns },
-      createRouter: http.createRouter, createRouteContext: http.createRouteContext,
+      createRouter: http.createRouter, createRouteContext: http.createRouteContext, announceWrite: http.announceWrite,
       /** 出网（写死的第三方 API，如 Cloudflare for SaaS；**不是**用户给的地址——那条走 platform 的防 SSRF 读网）。测试可在假内核上换掉 */
       fetch: (url, init) => globalThis.fetch(url, init),
       clientIp: http.clientIp, clientKind: http.clientKind,
@@ -230,11 +260,21 @@ export async function createKernel({ config = {}, vaultMode = process.env.VAULT_
         const { title, body, category, type, ...rest } = payload || {};
         return notifyMod.notify(userId, { category: category || kind, type: type || kind, title: title || kind, body, ...rest });
       },
+      /** 这一类通知此刻推不推得出去（开关、设备、静默时段、每天几条、没人理就降频）：只问，不建通知 */
+      pushable: (userId, category, now = new Date()) => pushMod.decidePush(userId, { category, payload: {} }, { now }).action === 'send',
+      lastPushedAt: (userId, category) => store.Store().lastPushedAtInCategory?.(userId, category) ?? null,
+      markNotificationReadByDedupKey: (userId, dedupKey) => store.Store().markNotificationReadByDedupKey?.(userId, dedupKey) ?? null,
+      /** 读一页（整行；filter：all | unread | handled | snoozed）、标已读、记下忽略或稍后：chat 的「等你确认」和简报用（12-24） */
+      listNotifications: (userId, opts) => store.Store().listNotifications?.(userId, opts) ?? { items: [], next_cursor: null, unread_count: 0 },
+      markNotificationRead: (userId, id) => store.Store().markNotificationRead?.(userId, id) ?? null,
+      updateNotificationFeedback: (userId, id, patch) => store.Store().updateNotificationFeedback?.(userId, id, patch) ?? null,
       notify: notifyMod.notify, serializeNotification: notifyMod.serializeNotification, resolveLang: notifyMod.resolveLang,
       /** 工单取证（ops）：某人最近的通知（整行，调用方只取元数据）；旧 store.listNotifications(userId, { limit }).items */
       listFor(userId, { limit = 20 } = {}) { return store.Store().listNotifications?.(userId, { limit })?.items ?? []; },
       /** 工单取证（ops）：某人的全部推送设备（含已停用、不含 credentials）；旧 listAllPushDevices 按人筛 */
       devicesOf(userId) { return store.Store().listPushDevicesOf?.(userId) ?? []; },
+      /** 图标上的数由谁给（12-24）：chat 装起来时把「等你确认」的数递进来，只给登记时说了要它的设备用 */
+      setBadgeSource: pushMod.setBadgeSource,
       createNotificationsRoutes: notifyMod.createNotificationsRoutes, createPushRoutes: notifyMod.createPushRoutes,
     },
     comms: {

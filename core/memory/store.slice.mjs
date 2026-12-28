@@ -10,9 +10,11 @@
  * 由 src/memory/store/ 的 MemoryStore 实现管，见 manifest.ownStorage。
  */
 // 切片只 import 引擎自己（同包 src/ 下的引擎文件与纯函数适配器），全都在模块顶层不碰宿主——manifest.mjs 静态引这个文件。
-import { normalizeEvidence, normalizeTags, keepMachineTags } from './src/memory/types.mjs';
+import { episodeFingerprint, normalizeEvidence, normalizeTags, keepMachineTags } from './src/memory/types.mjs';
 import { tieredWriteEnabled } from './src/memory/tiering.mjs';
 import { LIFE_DIMENSIONS } from './src/lib/constants.mjs';
+import { nameFinder } from './src/memory/entity-match.mjs';
+import { keptAfterChange, keptAfterMerge, withKept } from './src/memory/kept-people.mjs';
 import { nowIso, randomId } from './src/lib/crypto.mjs';
 import { normalizeForDedup, isNearDuplicate, isSameFact, captureText, captureDedupKey } from './src/lib/dedup.mjs';
 import { noticeChanged } from './src/lib/live-bus.mjs';
@@ -23,6 +25,7 @@ export const collections = Object.freeze({
   entities: Object.freeze({ default: [], ownerKey: 'user_id', storage: 'doc', seal: 'sealed', tier: 'semantic',
     sealed: Object.freeze(['name', 'aliases', 'relation', 'role', 'facts[].k', 'facts[].v', 'note', 'emoji', 'image_url', 'tags', 'persona_nickname', 'ai_summary']),
     keepPlaintext: Object.freeze({ invite_token: '邀请令牌：跨用户按令牌查（邀请认领），是令牌不是内容' }) }),
+  keptPeople: Object.freeze({ default: [], ownerKey: 'user_id', storage: 'doc', seal: 'sealed', tier: 'semantic', sealed: Object.freeze(['name', 'aliases']) }),
   importJobs: Object.freeze({ default: [], ownerKey: 'user_id', storage: 'doc', seal: 'sealed', tier: 'archive', sealed: Object.freeze(['report', 'error', 'source']) }),
   sessionBatches: Object.freeze({ default: [], ownerKey: 'user_id', storage: 'doc', seal: 'plain', why: '会话写入的批次账本：request_id、消息 id、计数、状态与时间——没有原话（原话在 conversationMessages）' }),
   proceduralRules: Object.freeze({ default: [], ownerKey: 'userId', storage: 'doc', seal: 'plain', why: '规则描述由 agent 模板生成，不含用户原话' }),
@@ -94,7 +97,7 @@ const SESSION_BATCH_KEEP_MS = 30 * 24 * 3600 * 1000;
 /** ECS 行上调用方写得了的字段（旧 store.mjs:1456）。 */
 const ECS_SCORE_FIELDS = ['completion_rate', 'plan_stability', 'reflection_completed', 'total'];
 /** 图鉴实体（旧 store.mjs:1459–1460）。 */
-const ENTITY_TYPES = new Set(['person', 'pet', 'object', 'place', 'event', 'org', 'other']);
+export const ENTITY_TYPES = new Set(['person', 'pet', 'object', 'place', 'event', 'org', 'other']);
 const ENTITY_MAX_FACTS = 30;
 
 /** 按 created_at 稳定排序（缺省排最前），代替旧树数组的插入顺序。 */
@@ -210,6 +213,33 @@ function normalizeEntity(e) {
   return e;
 }
 
+// ── 删掉的记忆，候选里不留正文（12-15）────────────────────────────────────────
+// 旧 lib/store.mjs 也用这三个（同 applyEntityCardShape 的做法）：两边一份口径，换装前后的行互相认得。
+
+/** 删掉以后还挡多久同一句话（与 findDuplicateCapture 的缺省 withinDays 同值）。 */
+export const SCRUBBED_DEDUP_DAYS = 7;
+
+/** 候选的去重指纹：带服务端密钥的 HMAC（同遗忘名单），不能拿候选句子去比出「这个人记过这句」。没有正文回 null。 */
+export function captureFingerprint(kind, payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (!normalizeForDedup(captureText(kind, p))) return null;
+  return episodeFingerprint('capture', captureDedupKey(kind, p));
+}
+
+/**
+ * 把一条候选清成「只剩指纹」要写的字段：正文、证据摘录、要取代的旧条原文、来源名都去掉。
+ * 已经过了 7 天的连指纹也不留（没用了）。id、状态、时间与各种 id 留着——撤销状态与计数要用。
+ */
+export function scrubbedCaptureFields(c, { decidedAt = c.decided_at, now = Date.now() } = {}) {
+  const fresh = now - (Date.parse(decidedAt || c.created_at || '') || 0) < SCRUBBED_DEDUP_DAYS * DAY_MS;
+  return {
+    payload: {}, evidence: [], supersede_targets: [],
+    ...(c.gate ? { gate: null } : {}),
+    content_fp: fresh ? (c.content_fp || captureFingerprint(c.kind, c.payload)) : null,
+    scrubbed_at: c.scrubbed_at || new Date(now).toISOString(),
+  };
+}
+
 /** 行（副本）去掉 id 后整行写回：col.update 是浅合并，整行给出就是「改成这样」。 */
 function rest(row) {
   const { id: _id, ...fields } = row;
@@ -223,15 +253,27 @@ function rest(row) {
 export function methods(s) {
   const caps = () => s.col('pendingCaptures');
   const ents = () => s.col('entities');
+  const kept = () => s.col('keptPeople');
   const items = () => s.col('memoryItems');
   const rules = () => s.col('proceduralRules');
   const batches = () => s.col('sessionBatches');
   const ecs = () => s.col('ecsHistory');
   const jobs = () => s.col('importJobs');
   const own = (col, userId, id) => { const r = id ? col.get(id) : null; return r && r.user_id === userId ? r : null; };
+  // 「对 AI 隐藏」的人没了卡，名字留在 keptPeople（规则在 src/memory/kept-people.mjs；改卡的那几处各自跟着改）
+  const listKept = (userId) => kept().all().filter((r) => r.user_id === userId);
+  const keptRow = (userId, cardId) => listKept(userId).find((r) => r.card_id === cardId) ?? null;
+  function setKept(userId, cardId, next) {
+    const row = keptRow(userId, cardId);
+    if (!next) { if (row) kept().remove(row.id); return; }
+    if (row) kept().update(row.id, { ...next, updated_at: nowIso() });
+    else kept().insert({ id: randomId(), user_id: userId, ...next, created_at: nowIso(), updated_at: nowIso() });
+  }
 
   // 旧 store.mjs:1559 _findDuplicateCapture
   function findDuplicate(userId, { kind, payload = {}, withinDays = 7 } = {}) {
+    // 每说一次「忘掉」就是一次：撤销了再忘，不能把撤销过的那张回执交回来（那样既撤不了、夜里也不会删）
+    if (kind === 'memory_forget') return null;
     const key = captureDedupKey(kind, payload);
     const text = captureText(kind, payload);
     const cutoff = Date.now() - withinDays * DAY_MS;
@@ -243,6 +285,8 @@ export function methods(s) {
         const when = new Date(c.decided_at || c.created_at || 0).getTime();
         if (when < cutoff) continue; // stale dismissal — allow resurface
       }
+      // 正文清掉了的（记忆已删）：只认指纹，不比字面
+      if (c.scrubbed_at) { if (c.content_fp && c.content_fp === captureFingerprint(kind, payload)) return c; continue; }
       if (captureDedupKey(c.kind, c.payload || {}) === key) return c;
       // 近重复还要值相同（ASSESSMENT P2）
       if (!nearest && isSameFact(captureText(c.kind, c.payload || {}), text)) nearest = c;
@@ -396,7 +440,10 @@ export function methods(s) {
       if (!capture) return null;
       const EDITABLE = ['status', 'payload', 'episode_id', 'memory_item_id', 'task_id', 'record_id', 'rejected_reason', 'decided_at',
         // 分级存储（2026-10 §4.3）
-        'tier', 'inbox', 'route_reason', 'unit_id', 'seen_count', 'last_seen_at', 'cold_converted_at'];
+        'tier', 'inbox', 'route_reason', 'unit_id', 'seen_count', 'last_seen_at', 'cold_converted_at',
+        // 「等你确认」里整批收下的那一批（整批撤销按它找）
+        'decided_batch',
+        'taken_back'];   // 你撤销的（不是后来把记忆删了）
       const next = {};
       for (const key of EDITABLE) if (key in patch) next[key] = patch[key];
       const row = caps().update(capture.id, next);
@@ -447,14 +494,34 @@ export function methods(s) {
       return changed;
     },
 
-    /** 旧 store.mjs:9808。删了一条情节：由它落下的候选（已收下 / 已确认 / 暂存）一并标成 status（缺省 undone）。返回改了几条。 */
+    /** 旧 store.mjs:9808。删了一条情节：由它落下的候选（已收下 / 已确认 / 暂存）一并标成 status（缺省 undone），正文清掉、只留指纹。返回改了几条。 */
     markCapturesForEpisode(userId, episodeId, status = 'undone') {
       if (!episodeId) return 0;
       let n = 0;
       for (const c of caps().all()) {
         if (c.user_id !== userId || c.episode_id !== episodeId) continue;
         if (!['saved', 'confirmed', 'provisional'].includes(c.status)) continue;
-        caps().update(c.id, { status, decided_at: nowIso() });
+        const decidedAt = nowIso();
+        caps().update(c.id, { status, decided_at: decidedAt, ...scrubbedCaptureFields(c, { decidedAt }) });
+        n += 1;
+      }
+      return n;
+    },
+
+    /**
+     * 存量清理（夜间任务）：碎片已经删了、正文还留着的候选，清成只剩指纹；过了 7 天的指纹也去掉。
+     * isGone(episodeId)＝这条碎片确实删了。待确认的不碰。返回改了几条。
+     */
+    scrubDeletedCaptures(userId, isGone) {
+      let n = 0;
+      for (const c of caps().all((x) => x.user_id === userId && x.episode_id && x.status !== 'pending')) {
+        if (c.scrubbed_at) {
+          if (c.content_fp && !scrubbedCaptureFields(c).content_fp) { caps().update(c.id, { content_fp: null }); n += 1; }
+          continue;
+        }
+        if (c.status !== 'undone' && !isGone(c.episode_id)) continue;
+        const live = ['saved', 'confirmed', 'provisional'].includes(c.status);
+        caps().update(c.id, { ...(live ? { status: 'undone' } : {}), ...scrubbedCaptureFields(c) });
         n += 1;
       }
       return n;
@@ -476,6 +543,16 @@ export function methods(s) {
       return normalizeEntity(own(ents(), userId, id));
     },
 
+    /** 没了卡、名字还留着的「对 AI 隐藏」的人：[{ card_id, name, aliases, … }]。 */
+    listKeptPeople: listKept,
+    /** 放开一位：把留着的名字删掉。返回有没有这一位。 */
+    releaseKeptPerson(userId, cardId) {
+      const row = keptRow(userId, cardId);
+      return row ? kept().remove(row.id) : false;
+    },
+    /** 全部图鉴卡，加上没了卡、名字还留着的那几位（样子是标着隐藏的人物卡）：按名字认「不给谁」的地方用它，别的地方用 listEntities。 */
+    listCardsAndKept: (userId) => withKept(listEntities(userId), listKept(userId)),
+
     /** 旧 store.mjs:8894：这一轮提到了这张卡（回合后抽取挂碎片时）——记最近互动时刻、互动次数 +1。 */
     touchEntity(userId, id, ts = nowIso()) {
       const e = own(ents(), userId, id);
@@ -487,6 +564,7 @@ export function methods(s) {
     upsertEntity(userId, patch = {}) {
       let e = patch.id ? own(ents(), userId, patch.id) : null;
       const isNew = !e;
+      const before = e ? { ...e } : null;
       if (!e) {
         e = {
           id: randomId(),
@@ -541,6 +619,7 @@ export function methods(s) {
       }
       e.updated_at = nowIso();
       const saved = isNew ? ents().insert(e) : ents().update(e.id, rest(e));
+      setKept(userId, e.id, keptAfterChange(before, e, keptRow(userId, e.id)));
       return normalizeEntity(saved);
     },
 
@@ -560,7 +639,9 @@ export function methods(s) {
      */
     deleteEntity(userId, id) {
       const e = own(ents(), userId, id);
-      return e ? ents().remove(e.id) : false;
+      if (!e) return false;
+      setKept(userId, id, keptAfterChange(e, null, keptRow(userId, id)));
+      return ents().remove(e.id);
     },
 
     /**
@@ -594,6 +675,11 @@ export function methods(s) {
       for (const c of caps().all()) {
         if (c.user_id === userId && c.payload?.entity_id === sourceId) caps().update(c.id, { payload: { ...c.payload, entity_id: targetId } });
       }
+      // 「对 AI 隐藏」跟过去：两张里有一张是，并完的就是
+      const keep = keptAfterMerge({ source: src, target: dst0, merged: dst }, { source: keptRow(userId, sourceId), target: keptRow(userId, targetId) });
+      if (keep.hide) dst.ai_excluded = true;
+      setKept(userId, sourceId, null);
+      setKept(userId, targetId, keep.row);
       const saved = ents().update(dst.id, rest(dst));
       ents().remove(src0.id);
       return normalizeEntity(saved);
@@ -673,18 +759,7 @@ export function methods(s) {
 
     /** 旧 store.mjs:8880。名字 → 卡：先精确（名字或别名），再互含。 */
     matchEntityByName(userId, name, { type } = {}) {
-      const q = String(name || '').toLowerCase().trim();
-      if (!q) return null;
-      const list = listEntities(userId, { type });
-      const norm = (v) => String(v || '').toLowerCase().trim();
-      let hit = list.find((e) => norm(e.name) === q || (e.aliases || []).some((a) => norm(a) === q));
-      if (hit) return hit;
-      hit = list.find((e) => {
-        const n = norm(e.name);
-        if (n && (n.includes(q) || q.includes(n))) return true;
-        return (e.aliases || []).some((a) => { const an = norm(a); return an && (an.includes(q) || q.includes(an)); });
-      });
-      return hit || null;
+      return nameFinder(listEntities(userId, { type }))(name);
     },
 
     // ═══ 旧层条目（memoryItems）═══

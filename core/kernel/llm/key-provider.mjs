@@ -12,7 +12,8 @@
  *     旧树对应 peekOwnKeyScope（同步读缓存，30 分钟）与 warmOwnKeys（取钥匙、建 provider、进缓存，不抛）。
  *   · 函数 `fn(userId) → Scope | null | Promise<…>`：当 warm 用；peekScope 读最近一次 warm 的结果（按 userId 记，最多 1000 人）。
  *
- * Scope = { providers: { anthropic?, openai?, claude_fast?, cheap? }, errors: { [provider]: code }, cold?: boolean }
+ * Scope = { providers: { anthropic?, openai?, claude_fast?, cheap? }, errors: { [provider]: code }, cold?: boolean,
+ *           connection?: { main: provider|null, light?: provider|null } }（第三方接入开着时才有，router 优先用它）
  *   providers 里是**用这个人的钥匙建好的 provider 实例**（chat / chatStream / describe / supportsVision 与内核 provider 同形）；
  *   errors 记取钥失败的原因码（router 的 own_key_unavailable 报错拼它）；cold 表示有钥匙但还没取到（router 据此报 not_loaded）。
  *   router 怎么用这份 scope 见 router.mjs 的 OWN_KEY_ONLY_LANES / OWN_KEY_PREFERRED_LANES。
@@ -64,6 +65,7 @@ function normalizeScope(scope) {
     providers: scope.providers && typeof scope.providers === 'object' ? scope.providers : {},
     errors: scope.errors && typeof scope.errors === 'object' ? scope.errors : {},
     ...(scope.cold ? { cold: true } : {}),
+    ...(scope.connection && typeof scope.connection === 'object' ? { connection: { main: scope.connection.main || null, light: scope.connection.light || null } } : {}),
   };
 }
 

@@ -24,7 +24,8 @@
 
 import { getMemoryStore } from './store/index.mjs';
 import { embedText, embedEpisodesBatch, isEmbeddingAvailable, embeddingInfo, isCurrentChunkVector } from './embedding.mjs';
-import { listSources, readChunks, saveChunks, updateSource } from './source-store.mjs';
+import { getSource, listSources, readChunks, saveChunks, updateSource } from './source-store.mjs';
+import { mayProcessWithAI } from './source-privacy.mjs';
 import { isEmbedPending } from './embed-backlog.mjs';
 
 /** 每用户每轮的嵌入次数上限（碎片 + 档案块合计）。夜窗跑不完，明晚继续。 */
@@ -33,6 +34,26 @@ export const DEFAULT_EMBED_BUDGET = 200;
 const EPISODE_BATCH = 32;
 /** 档案块串行嵌入的并发（对齐 source-pipeline 的 EMBED_BATCH=4，别把本地 GPU 打满）。 */
 const CHUNK_CONCURRENCY = 4;
+
+/**
+ * 哪几条记忆还没有向量：缺的，或维度不匹配的（换过模型的存量——searchEpisodesByVector 的 dim guard 会永久跳过它们，
+ * 只有重嵌能救；别的模型产出的同维向量清单里本就不算「有」）。对账补的、记忆状态里写的是同一份。
+ */
+async function episodesWithoutVector(userId, episodes) {
+  const activeDim = embeddingInfo()?.dim || null;
+  const embedded = await getMemoryStore().listEmbeddedEpisodeIds(userId);
+  return episodes.filter((e) => {
+    const dim = embedded.get(e.id);
+    if (dim === undefined) return true;                     // 缺
+    return activeDim != null && dim !== activeDim;          // 维度陈旧
+  });
+}
+
+/** 记忆状态里「还有 n 条没有向量」的 n。没配向量模型时夜里也补不了，不报这个数。 */
+export async function countEpisodesWithoutVector(userId) {
+  if (!isEmbeddingAvailable()) return 0;
+  return (await episodesWithoutVector(userId, getMemoryStore().listEpisodes(userId, { limit: 100000, includeExcluded: true }) || [])).length;
+}
 
 /**
  * 单用户对账。
@@ -56,16 +77,7 @@ export async function reconcileUserVectors(userId, { budget = DEFAULT_EMBED_BUDG
 
   // ── E1 补嵌：需要本地嵌入 provider ───────────────────────────────────
   const info = embeddingInfo();
-  const activeDim = info?.dim || null;
-
-  // 缺向量 or 维度不匹配（换过模型的存量——searchEpisodesByVector 的 dim guard
-  // 会永久跳过它们，只有重嵌能救）。别的模型产出的同维向量清单里本就不算「有」。
-  const embedded = await store.listEmbeddedEpisodeIds(userId);
-  const staleEpisodes = episodes.filter((e) => {
-    const dim = embedded.get(e.id);
-    if (dim === undefined) return true;                     // 缺
-    return activeDim != null && dim !== activeDim;          // 维度陈旧
-  });
+  const staleEpisodes = await episodesWithoutVector(userId, episodes);
 
   // 档案块：只扫已完成的来源（跑到一半的交给管线自己）
   const pendingChunkSources = [];
@@ -73,6 +85,7 @@ export async function reconcileUserVectors(userId, { budget = DEFAULT_EMBED_BUDG
     if (src.status !== 'done' && src.status !== 'review') continue;
     // 带外补嵌通道正拿着它（T4）：两边都是整文件重写，撞上就有一方的成果被覆盖。
     if (isEmbedPending(userId, src.id)) continue;
+    if (!mayProcessWithAI(src)) continue;   // 不发给模型的不送去算向量，也不算欠着
     const chunks = readChunks(userId, src.id);
     if (!chunks.length) continue;
     const missing = chunks.filter(c => !isCurrentChunkVector(c));
@@ -124,7 +137,8 @@ export async function reconcileUserVectors(userId, { budget = DEFAULT_EMBED_BUDG
     if (remaining <= 0 || unreachable) break;
     const { sourceId, chunks } = entry;
     let touched = 0;
-    for (let i = 0; i < chunks.length && remaining > 0; i += CHUNK_CONCURRENCY) {
+    // 补到一半他关掉了，下一批起不送
+    for (let i = 0; i < chunks.length && remaining > 0 && mayProcessWithAI(getSource(userId, sourceId)); i += CHUNK_CONCURRENCY) {
       const window = [];
       for (let j = i; j < Math.min(i + CHUNK_CONCURRENCY, chunks.length) && remaining > 0; j++) {
         const c = chunks[j];
@@ -134,7 +148,7 @@ export async function reconcileUserVectors(userId, { budget = DEFAULT_EMBED_BUDG
         remaining -= 1;
       }
       if (!window.length) continue;
-      const vecs = await Promise.all(window.map(j => embedText(chunks[j].text)));
+      const vecs = await Promise.all(window.map(j => embedText(chunks[j].text, { owner: userId })));
       let got = 0;
       vecs.forEach((v, k) => {
         if (Array.isArray(v) && v.length) { chunks[window[k]].embedding = v; chunks[window[k]].embedding_model = info?.model || null; touched++; got++; }

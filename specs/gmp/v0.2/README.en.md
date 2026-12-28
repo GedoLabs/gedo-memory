@@ -123,6 +123,7 @@ so the integrity manifest uses the extension slot the specification reserves, `m
 - `files` lists every file in the pack **except `manifest.json`**: its path in the pack, the SHA-256 of its UTF-8 bytes, its size in bytes, and a count (`items`) where one makes sense.
 - `counts` gives the number of items per layer (including `entities` and `records`, which `manifest.stats` doesn't cover).
 - `omitted` records what the exporter **deliberately left out**; nothing may be withheld silently: `episodes_excluded_by_owner` (episodes the owner marked as not to be brought up by AI),
+  `episodes_closed_to_outside_ai` (episodes the owner closed to AIs outside the exporting product; older and expired versions are left out as well but not counted, and so are the conversation turns they came from and any passage that may repeat them),
   `episodes_failed_validation` (episodes that don't match the schema), and `episodes_over_limit` with `episode_limit` (the oldest episodes beyond the count limit).
 - To check by hand, compare `shasum -a 256 <file>` with the manifest; the `START-HERE.md` in the pack explains the same.
 

@@ -210,19 +210,19 @@ describe('entityUsage', () => {
   const messagesOf = (id) => messages[id] || [];
 
   it('来自：按五类数', () => {
-    const u = entityUsage({ entityId: 'chen', episodes, conversations, messagesOf });
+    const u = entityUsage({ card: { id: 'chen' }, episodes, conversations, messagesOf });
     expect(u.total).toBe(4);
     expect(u.sources).toEqual({ chat: 2, photo: 1, import: 0, voice: 0, manual: 1, other: 0 });
   });
   it('用在了：卡被带进去，或它名下的记忆被带进去；新的在前，记录标题优先', () => {
-    const u = entityUsage({ entityId: 'chen', episodes, conversations, messagesOf });
+    const u = entityUsage({ card: { id: 'chen' }, episodes, conversations, messagesOf });
     expect(u.used).toEqual([
       { conversation_id: 'c3', title: '报价', at: '2026-11-11T00:00:00Z' },
       { conversation_id: 'c1', title: '周三东京晚饭', at: '2026-11-10T00:00:05Z' },
     ]);
   });
   it('没有记忆、没被用过：全零、空表', () => {
-    const u = entityUsage({ entityId: 'nobody', episodes, conversations, messagesOf });
+    const u = entityUsage({ card: { id: 'nobody' }, episodes, conversations, messagesOf });
     expect(u.total).toBe(0);
     expect(u.used).toEqual([]);
   });

@@ -136,6 +136,8 @@ export function methods(s) {
           if (!n.read_at && !n.feedback) return false;
           return new Date(n.feedback_at || n.read_at || 0).getTime() >= handledSince;
         }
+        // snoozed：放着、还没到点的（别的几种读法都看不见它）
+        if (filter === 'snoozed') return !!n.snoozed_until && new Date(n.snoozed_until) > now && !(n.expires_at && new Date(n.expires_at) <= now);
         if (notificationHidden(n, now)) return false;
         if (category && n.category !== category) return false;
         if (filter === 'unread' && n.read_at) return false;
@@ -179,16 +181,19 @@ export function methods(s) {
       return { count };
     },
 
-    // feedback: 'accepted'|'dismissed' 视为已读；snooze 只设 snoozed_until（到期后重现为未读）。
+    // feedback: 'accepted'|'dismissed' 视为已读；snooze 只设 snoozed_until（到期后重现为未读）；
+    // feedback: null 是把忽略撤回来，重新算没读过（12-24「等你确认」的「放回来」）。
     updateNotificationFeedback(userId, id, { feedback, snoozed_until } = {}) {
       const st = readStore();
       const n = (st.notifications || []).find((x) => x.id === id && x.user_id === userId);
       if (!n) return null;
       const now = new Date().toISOString();
-      if (feedback !== undefined) { n.feedback = feedback; n.feedback_at = now; }
+      if (feedback !== undefined) { n.feedback = feedback; n.feedback_at = feedback === null ? null : now; }
+      if (feedback === null) n.read_at = null;
       if (snoozed_until !== undefined) n.snoozed_until = snoozed_until;
       if ((feedback === 'accepted' || feedback === 'dismissed') && !n.read_at) n.read_at = now;
       writeStore(st);
+      noticeChanged(userId, 'notification');
       return { ...n };
     },
 
@@ -221,13 +226,13 @@ export function methods(s) {
     },
 
     // ── 推送设备 ──
-    upsertPushDevice({ userId, channel, credentials, deviceId, platform, appVersion, locale }) {
+    upsertPushDevice({ userId, channel, credentials, deviceId, platform, appVersion, locale, badge = null }) {
       const st = readStore();
       if (!Array.isArray(st.pushDevices)) st.pushDevices = [];
       const now = new Date().toISOString();
       let d = st.pushDevices.find((x) => x.user_id === userId && x.device_id === deviceId);
       if (!d) { d = { id: rid('pd'), user_id: userId, device_id: deviceId, created_at: now }; st.pushDevices.push(d); }
-      Object.assign(d, { channel, credentials: credentials || {}, platform: platform || null, app_version: appVersion || null, locale: locale || null, last_seen_at: now, disabled_at: null, disable_reason: null, fail_count: 0, updated_at: now });
+      Object.assign(d, { channel, credentials: credentials || {}, platform: platform || null, app_version: appVersion || null, locale: locale || null, badge: badge || null, last_seen_at: now, disabled_at: null, disable_reason: null, fail_count: 0, updated_at: now });
       writeStore(st);
       return { ...d };
     },

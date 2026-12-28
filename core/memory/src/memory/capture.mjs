@@ -28,9 +28,11 @@ import { detectForgetRequest, detectUndoForget } from './forget-detect.mjs';
 import { assertNotEphemeral } from './ephemeral.mjs';
 import { scrubSecrets } from './secret-scrub.mjs';
 import { scrubSensitive } from '../lib/sensitive-spans.mjs';
+import { scrubSensitiveArgs } from '../lib/tool-arg-scrub.mjs';
 import { isForgotten } from './forgotten.mjs';
 import { deriveTrust } from './trust.mjs';
-import { normalizeTags } from './types.mjs';
+import { episodeFingerprint, normalizeTags } from './types.mjs';
+import { listChanges } from './change-log.mjs';
 import * as Metrics from '../lib/metrics.mjs';
 import { getCloudHook } from '../lib/cloud-hooks.mjs';
 
@@ -129,6 +131,8 @@ export function captureMemory({
   createdAt,
   // 抽取 v2 的标注（性质 / 主语 / 地点；types.mjs episodeAnnotations 从候选 payload 取）。不传＝不落键
   annotations,
+  // 变更流水里那一笔要多记的（addEpisode 的 changeMeta）。不传＝不记
+  changeMeta,
   embed = true, strict = false, onEpisodeError = (e) => console.error('[capture] addEpisode error:', e),
 }) {
   if (!store || !userId) throw new Error('captureMemory: store and userId are required');
@@ -206,6 +210,7 @@ export function captureMemory({
       tier, salience, importance, decayClass, confidenceExplicit, coldAt,
       ...(createdAt ? { createdAt } : {}),
       ...(annotations ? { annotations } : {}),
+      ...(changeMeta ? { changeMeta } : {}),
     });
   } catch (e) {
     if (strict) {
@@ -220,6 +225,19 @@ export function captureMemory({
   }
   if (embed) void embedEpisode(userId, episode).catch(() => {});
   return { item, episode };
+}
+
+/**
+ * 「凭什么记的」：他这一轮的原话，跟着那条记忆一起存。只在写的这一刻收得到——确认可能在几天后，那时上下文早没了。
+ * 留的那段给人看，证件号、口令先换成「（证件号已隐去）」（空的、太长的，存的时候由 normalizeEvidence 收）；
+ * hash 和 turn_id 对的是整轮原话：那条后来删了、标了「不让 AI 提起」，原文里的这一句据此一起藏起来（raw-hidden.mjs）。
+ * @param {string|null} said  这一轮他说的整句
+ * @param {{ excerpt?: string|null, conversationId?: string|null, turnId?: string|null }} [at]  excerpt＝正好支撑这一条的那几句，不给就从头留
+ */
+export function turnEvidence(said, { excerpt = null, conversationId = null, turnId = null } = {}) {
+  const text = String(said || '').trim();
+  const { shown } = scrubSensitiveArgs({ shown: scrubSecrets(String(excerpt || text)).text }, { context: text }).args;
+  return [{ kind: 'turn', excerpt: shown, hash: episodeFingerprint('turn', text), conversation_id: conversationId, turn_id: turnId }];
 }
 
 // ── 去重 B1─────────────────────────────────
@@ -266,6 +284,31 @@ export function findExistingMemory({ store, userId, contentRaw, type = 'importan
   } catch { /* 判重失败不挡写入 */ }
   return null;
 }
+
+/** 「刚记下的」那一行上最多写多少字（和「忘掉」卡截得一样长）。 */
+const SAVED_ROW_CHARS = 200;
+
+/**
+ * 智伴主动记了一条（`capture_memory`），对话里出一行「记下了：……」，右边能撤销。只给发话时说过自己会画它的那一端（clientCards），别的回合回执一字不变。
+ *   · 编号是「经历」那一份（/v1/me/episodes），不是 store.memoryItems 的：点开、改、删都认它。没写成经历的不出这一行。
+ *   · 本来就记着的（what: 'already'）不给撤销，撤了会把旧的那条删掉；撞上的是不让 AI 提起的那条，也不出。
+ *   · 卡藏在给模型的结果之外。
+ * 刷新以后换成现在的样子在。
+ */
+export function withSavedRow(result, { clientCards, what, episode, captureId = null }) {
+  if (!episode?.id || episode.ai_excluded || !clientCards?.includes?.('just_saved')) return result;
+  const card = {
+    card_type: 'just_saved', card_id: `c_${randomId()}`, rev: 1,
+    kind: 'memory', what, id: episode.id, title: String(episode.content_raw || '').slice(0, SAVED_ROW_CHARS),
+    ...(what === 'saved' && captureId ? { undo: { by: 'capture', capture_id: captureId } } : {}),
+  };
+  const next_hint = `界面上已经有一行写着这件事，${card.undo ? '能在上面撤销或者打开' : '能从那一行打开它'}：正文别再把它念一遍，没有别的要说就一句话带过。`;
+  return Object.defineProperty({ ...result, next_hint }, 'card', { value: card, enumerable: false, configurable: true });
+}
+
+/** 一个工具这一轮写下的那几句：记下的一条（capture_memory 的 memory），和对话操作回的 on_record（改了一条、填了基础事实、加了一段日子……）。它们已经在案，抽取不另记一条。 */
+export const recordedTexts = (result) => [result.memory?.content_raw, ...(Array.isArray(result.on_record) ? result.on_record.map((x) => x?.text) : [])]
+  .filter(Boolean).map((text) => String(text).slice(0, 200));
 
 /**
  * 交给抽取模型的「已经记录在案」（§5 第三层）。此前只有目标、待办与待确认候选（25 条），已经存下的记忆一条都不在里面，
@@ -466,6 +509,25 @@ export async function assessNovelty({ userId, message, history = [], hasCounterp
   return { skip: false, reason: null, score };
 }
 
+/** 一条记忆的旧版本，顺着取代链一层层往前找：它 supersedes 的，和 superseded_by 指向它的。all 要连被取代的都给。 */
+export function olderVersionsOf(all, episodeId) {
+  const byId = new Map(all.map((ep) => [ep.id, ep]));
+  const out = [];
+  const seen = new Set([episodeId]);
+  const queue = [episodeId];
+  while (queue.length) {
+    const cur = queue.shift();
+    const named = byId.get(cur)?.supersedes;
+    for (const prev of [...(Array.isArray(named) ? named : []), ...all.filter((ep) => ep.superseded_by === cur).map((ep) => ep.id)]) {
+      if (seen.has(prev) || !byId.has(prev)) continue;
+      seen.add(prev);
+      out.push(byId.get(prev));
+      queue.push(prev);
+    }
+  }
+  return out;
+}
+
 /**
  * 你亲手删一条记忆：连同它的旧版本一起删（10-13，删当前版＝整条取代链一起删）。
  *
@@ -482,30 +544,7 @@ export function deleteEpisodeWithHistory({ store, userId, episodeId, actor = 'us
   try {
     all = memStore.listEpisodes(userId, { limit: 100000, includeExcluded: true, includeSuperseded: true }) || [];
   } catch { all = []; }
-  const byId = new Map(all.map((ep) => [ep.id, ep]));
-  const predecessorsOf = new Map();
-  for (const ep of all) {
-    for (const prev of Array.isArray(ep.supersedes) ? ep.supersedes : []) {
-      if (!predecessorsOf.has(ep.id)) predecessorsOf.set(ep.id, new Set());
-      predecessorsOf.get(ep.id).add(prev);
-    }
-    if (ep.superseded_by) {
-      if (!predecessorsOf.has(ep.superseded_by)) predecessorsOf.set(ep.superseded_by, new Set());
-      predecessorsOf.get(ep.superseded_by).add(ep.id);
-    }
-  }
-  const history = [];
-  const seen = new Set([episodeId]);
-  const queue = [episodeId];
-  while (queue.length) {
-    const cur = queue.shift();
-    for (const prev of predecessorsOf.get(cur) || []) {
-      if (seen.has(prev) || !byId.has(prev)) continue;
-      seen.add(prev);
-      history.push(prev);
-      queue.push(prev);
-    }
-  }
+  const history = olderVersionsOf(all, episodeId).map((ep) => ep.id);
 
   const head = deleteCapturedEpisode({ store, userId, episodeId, actor });
   if (!head.removed) return { removed: false, episode: null, versions: [] };
@@ -543,5 +582,20 @@ export function deleteCapturedEpisode({ store, userId, episodeId, actor = 'user'
     try { itemRemoved = !!store.deleteMemoryItem(userId, legacyId); }
     catch (e) { console.warn('[capture] cascade deleteMemoryItem failed:', e?.message || e); }
   }
+  // 它的候选（撤销凭据）里还有一份正文：一起清掉，只留指纹挡 7 天。放在这里，记忆页删与「忘掉」到点真删都走得到
+  try { store.markCapturesForEpisode?.(userId, episodeId); }
+  catch (e) { console.warn('[capture] cascade scrub captures failed:', e?.message || e); }
   return { removed: true, itemRemoved, episode: removed };
+}
+
+/**
+ * 存量：12-15 以前删掉的记忆，候选里还留着正文（「忘掉」那条路连状态都没改）。夜间任务对每个人跑，清完就是空转。
+ * 「删了」的依据：变更流水里最后一笔是 delete；流水之前（10-12 以前）删的，看碎片还在不在——
+ * 一条碎片都列不出来时不下这个结论（可能是没读到，不是都删了）。
+ * @returns {number} 清了几条
+ */
+export function scrubDeletedCapturesForUser({ store, userId }) {
+  const existing = new Set((getMemoryStore().listEpisodes(userId, { limit: 100000, includeExcluded: true, includeSuperseded: true }) || []).map((ep) => ep.id));
+  const lastOp = new Map(listChanges(userId, { limit: 100000 }).map((ev) => [ev.episode_id, ev.op]));
+  return store.scrubDeletedCaptures(userId, (id) => !existing.has(id) && (lastOp.get(id) === 'delete' || existing.size > 0));
 }

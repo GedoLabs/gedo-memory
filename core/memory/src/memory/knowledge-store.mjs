@@ -24,7 +24,7 @@
  *    但**单调性**必须现在就守住——晚一步就意味着存量数据里已经有降级过的记录，
  *    再想加约束就得先做数据修复。
  * ③ **软删 + append-only 事件**。删除默认只置 `archived`，每次写入追加一条事件
- *    （before/after 投影）。硬删是 K5 主权协议那条路，不从这里走。
+ *    （before/after 投影）。笔记删了 30 天后真删（./deleted-notes.mjs，夜里那一趟叫 purgeDeletedNotes）。
  *
  * ## 磁盘布局
  *
@@ -45,10 +45,12 @@
 import fs from '../lib/vault-fs.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { writeJsonAtomic } from '../lib/vault-fs.mjs';
+import { writeFileAtomic, writeJsonAtomic } from '../lib/vault-fs.mjs';
 import { randomId, nowIso } from '../lib/crypto.mjs';
 import { dataPath } from '../lib/data-dir.mjs';
+import { accountTimezone, toWallClock, wallClockToUtcIso } from '../lib/timezone.mjs';
 import { LIFE_DIMENSIONS } from './types.mjs';
+import { sortDeleted, withoutWords, isCopyOf } from './deleted-notes.mjs';
 
 // ── 词表 ─────────────────────────────────────────────────────────────────────
 
@@ -132,7 +134,7 @@ function writeArray(file, list) {
  * 不是第二份内容库；把正文抄进去会让 events.jsonl 随编辑次数线性膨胀，
  * 也让「删掉一条知识」变成要在两个地方删。
  */
-function appendEvent(userId, { entity, entityId, event, before = null, after = null, actor = 'user', correlationId = null, contentHash = null }) {
+function appendEvent(userId, { entity, entityId, event, before = null, after = null, actor = 'user', correlationId = null, contentHash = null, writtenBy = null }) {
   const row = {
     id: randomId(),
     at: nowIso(),
@@ -145,6 +147,8 @@ function appendEvent(userId, { entity, entityId, event, before = null, after = n
     ...(correlationId ? { correlation_id: correlationId } : {}),
     // 新建时带正文的 md5（非正文的派生值）：主产品活跃账按它给「知识笔记新增」去重，夜里不必再读 notes.json
     ...(contentHash ? { content_hash: contentHash } : {}),
+    // 这一次的正文是智伴读了外面的内容写的（对话里替他存的）。actor 说的是谁动的手，照旧是他
+    ...(writtenBy === 'gedo' ? { written_by: 'gedo' } : {}),
   };
   const file = eventsFile(userId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -233,6 +237,22 @@ function normalizeDate(v) {
   return Number.isNaN(t.getTime()) ? null : t.toISOString();
 }
 
+const DAY_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** 早先只给日期的有效期存成了 UTC 零点。客户端手选的恒为本地 23:59:59（秒数 59），不会撞上这个结尾。 */
+const LEGACY_DAY_RE = /^(\d{4}-\d{2}-\d{2})T00:00:00\.000Z$/;
+
+/**
+ * 有效期的一端。只给日期（对话里模型这么传）说的是账号那里的那一天：起＝当天 00:00:00，止＝当天 23:59:59
+ * （与客户端手选的存法一致）。带时刻的照旧。
+ * @param {'00:00:00'|'23:59:59'} clock
+ */
+function normalizeValidity(v, clock, timezone) {
+  const day = String(v ?? '').trim();
+  const iso = normalizeDate(DAY_ONLY_RE.test(day) ? day : v);
+  if (!iso || !DAY_ONLY_RE.test(day)) return iso;
+  return wallClockToUtcIso(`${iso.slice(0, 10)}T${clock}`, accountTimezone({ timezone }));
+}
+
 function hashBody(body) {
   return crypto.createHash('md5').update(String(body || ''), 'utf8').digest('hex');
 }
@@ -248,11 +268,13 @@ function hashBody(body) {
  * @param {string[]} [fields.source_refs] 来源 id（回链档案层）
  * @param {Array<{id:string,relation:string}>} [fields.related]
  * @param {string} [fields.dimension]
- * @param {string} [fields.valid_from]
- * @param {string} [fields.valid_until]
+ * @param {string} [fields.valid_from]   只给日期＝账号时区那天的开始
+ * @param {string} [fields.valid_until]  只给日期＝账号时区那天的结束
  * @param {object} [opts]
  * @param {string} [opts.actor='user']
  * @param {string} [opts.event='created']
+ * @param {string} [opts.timezone]       账号时区（settings.timezone），缺省 UTC
+ * @param {'gedo'} [opts.writtenBy]      正文是智伴读了外面的内容写的；只记在账上，笔记行上没有。fields 里写了不认
  */
 export function createNote(userId, fields = {}, opts = {}) {
   const id = `kn_${randomId()}`;
@@ -269,8 +291,8 @@ export function createNote(userId, fields = {}, opts = {}) {
     source_refs: Array.isArray(fields.source_refs) ? fields.source_refs.filter(Boolean).map(String).slice(0, 20) : [],
     related: normalizeRelated(fields.related, id),
     dimension: normalizeDimension(fields.dimension),
-    valid_from: normalizeDate(fields.valid_from),
-    valid_until: normalizeDate(fields.valid_until),
+    valid_from: normalizeValidity(fields.valid_from, '00:00:00', opts.timezone),
+    valid_until: normalizeValidity(fields.valid_until, '23:59:59', opts.timezone),
     last_reviewed: null,
     created_at: nowIso(),
     updated_at: nowIso(),
@@ -283,6 +305,7 @@ export function createNote(userId, fields = {}, opts = {}) {
     after: { title: note.title, type: note.type, mastery: note.mastery },
     actor: opts.actor || 'user',
     contentHash: note.content_hash,
+    writtenBy: opts.writtenBy,
   });
   return note;
 }
@@ -301,7 +324,7 @@ export function getNote(userId, id) {
 }
 
 /**
- * 局部更新。白名单字段，纯加法语义。
+ * 局部更新。白名单字段，纯加法语义。`opts.timezone`、`opts.writtenBy` 同 `createNote`；后一样正文真的变了才记。
  *
  * `mastery` 的降级在这里被**拒绝**（返回 null 之外的方式：抛错），而不是静默忽略——
  * 静默忽略会让调用方以为改成功了，下次照改。
@@ -312,6 +335,7 @@ export function updateNote(userId, id, patch = {}, opts = {}) {
   const note = list.find((n) => n.id === id);
   if (!note) return null;
   const before = { title: note.title, type: note.type, mastery: note.mastery };
+  const bodyBefore = note.body;
   let masteryChanged = false;
 
   if (patch.title !== undefined) note.title = clampStr(patch.title, MAX_TITLE_CHARS) || note.title;
@@ -322,8 +346,8 @@ export function updateNote(userId, id, patch = {}, opts = {}) {
   }
   if (patch.type !== undefined && NOTE_TYPES.includes(patch.type)) note.type = patch.type;
   if (patch.dimension !== undefined) note.dimension = normalizeDimension(patch.dimension);
-  if (patch.valid_from !== undefined) note.valid_from = normalizeDate(patch.valid_from);
-  if (patch.valid_until !== undefined) note.valid_until = normalizeDate(patch.valid_until);
+  if (patch.valid_from !== undefined) note.valid_from = normalizeValidity(patch.valid_from, '00:00:00', opts.timezone);
+  if (patch.valid_until !== undefined) note.valid_until = normalizeValidity(patch.valid_until, '23:59:59', opts.timezone);
   if (patch.last_reviewed !== undefined) note.last_reviewed = normalizeDate(patch.last_reviewed);
   if (patch.source_refs !== undefined && Array.isArray(patch.source_refs)) {
     note.source_refs = patch.source_refs.filter(Boolean).map(String).slice(0, 20);
@@ -349,11 +373,12 @@ export function updateNote(userId, id, patch = {}, opts = {}) {
     event: masteryChanged ? 'mastery_changed' : 'updated',
     before, after: { title: note.title, type: note.type, mastery: note.mastery },
     actor: opts.actor || 'user',
+    writtenBy: note.body === bodyBefore ? null : opts.writtenBy,
   });
   return note;
 }
 
-/** 软删（置 archived）。正文与事件都留着；硬删走 K5 主权协议，不从这里走。 */
+/** 软删（置 archived，记下 deleted_at）。正文与事件都留着，30 天内找得回来；到期真删见 purgeDeletedNotes。 */
 export function archiveNote(userId, id, opts = {}) {
   return _setStatus(userId, notesFile(userId), 'note', id, 'archived', opts);
 }
@@ -369,6 +394,7 @@ function _setStatus(userId, file, entity, id, status, opts) {
   const before = { status: row.status };
   row.status = status;
   row.updated_at = nowIso();
+  if (entity === 'note') { if (status === 'archived') row.deleted_at = row.updated_at; else delete row.deleted_at; }
   writeArray(file, list);
   appendEvent(userId, {
     entity, entityId: id,
@@ -377,6 +403,38 @@ function _setStatus(userId, file, entity, id, status, opts) {
     actor: opts.actor || 'user',
   });
   return row;
+}
+
+/**
+ * 删掉满 30 天的笔记真删，抄出去的副本一起（规矩在 ./deleted-notes.mjs）。夜里那一趟给每个人叫一次，不调模型。
+ * 先清副本、再清账、最后才删笔记这一行：中间断了，笔记还在，下一晚接着来。读不出来（上着锁）的当没有，不写。
+ * @param {{ now?: number, sourceStore?: object, mindmapService?: object }} deps 依赖注入，同下面两个迁移
+ * @returns {{ deleted: number, stamped: boolean }}
+ */
+export function purgeDeletedNotes(userId, { now = Date.now(), sourceStore = null, mindmapService = null } = {}) {
+  const { list, gone, stamped } = sortDeleted(readArray(notesFile(userId)), now);
+  if (gone.length) {
+    const ids = new Set(gone.map((n) => n.id));
+    let rows = [];
+    // 坏行原样留着，不因为清这几条把别的行弄丢
+    try {
+      rows = fs.readFileSync(eventsFile(userId), 'utf8').split('\n').filter(Boolean)
+        .map((line) => { try { return JSON.parse(line); } catch { return { broken: line }; } });
+    } catch { /* 没有账 */ }
+    for (const note of gone) if (note.origin_mindmap_id) mindmapService?.remove(userId, note.origin_mindmap_id);
+    for (const s of sourceStore?.listSources(userId) || []) {
+      const meta = sourceStore.getSource(userId, s.id) || s;
+      const note = gone.find((n) => n.id === meta.pkm_note_note_id);
+      if (!note) continue;
+      const moved = rows.filter((r) => r.entity_id === note.id && r.content_hash).map((r) => r.content_hash);
+      const same = isCopyOf(meta.pkm_note, [...moved, note.content_hash], hashBody);
+      sourceStore.updateSource(userId, s.id, { pkm_note_note_id: null, ...(same ? { pkm_note: '' } : {}) });
+    }
+    const bare = withoutWords(rows, ids);
+    if (bare) writeFileAtomic(eventsFile(userId), `${bare.map((r) => (r.broken !== undefined ? r.broken : JSON.stringify(r))).join('\n')}\n`);
+  }
+  if (gone.length || stamped) writeArray(notesFile(userId), list);
+  return { deleted: gone.length, stamped };
 }
 
 // ── Concept（原子 wiki：无掌握状态，可互链）──────────────────────────────────
@@ -447,6 +505,15 @@ export function archiveConcept(userId, id, opts = {}) {
   return _setStatus(userId, conceptsFile(userId), 'concept', id, 'archived', opts);
 }
 
+/**
+ * 这条笔记过没过有效期。旧数据里只给日期的那种（结尾是 UTC 零点）按日历日算：账号时区（`timezone`，缺省 UTC）过了那天才算。
+ */
+export function noteExpired(note, { now = Date.now(), timezone } = {}) {
+  if (!note?.valid_until) return false;
+  const day = LEGACY_DAY_RE.exec(note.valid_until)?.[1];
+  return day ? day < toWallClock(accountTimezone({ timezone }), now).slice(0, 10) : new Date(note.valid_until).getTime() < now;
+}
+
 // ── 卡片式检索（渐进披露）────────────────────────────────────────────────────
 
 /**
@@ -458,17 +525,15 @@ export function archiveConcept(userId, id, opts = {}) {
  * `getNote` / `getConcept` 按需取。
  *
  * 打分是确定性的（标题 / 别名 / 关系命中加权），零 LLM、零嵌入——探针集能跑。
- * 过期条目（`valid_until` 已过）默认排除：C25 的 `staleHitRate` 要求它必须为 0。
+ * 过期条目（`valid_until` 已过，见 noteExpired）默认排除：C25 的 `staleHitRate` 要求它必须为 0。
  *
  * @returns {{ cards: Array<object>, total: number }}
  */
-export function searchKnowledge(userId, query, { limit = 10, includeExpired = false, now = Date.now() } = {}) {
+export function searchKnowledge(userId, query, { limit = 10, includeExpired = false, now = Date.now(), timezone } = {}) {
   const q = String(query || '').trim().toLowerCase();
   const notes = listNotes(userId, { limit: 2000 });
   const concepts = listConcepts(userId, { limit: 2000 });
   const terms = q ? q.split(/\s+/).filter(Boolean) : [];
-
-  const expired = (n) => n.valid_until && new Date(n.valid_until).getTime() < now;
 
   const score = (hay, weights) => {
     if (!terms.length) return 0;
@@ -499,7 +564,7 @@ export function searchKnowledge(userId, query, { limit = 10, includeExpired = fa
 
   const cards = [];
   for (const n of notes) {
-    if (!includeExpired && expired(n)) continue;
+    if (!includeExpired && noteExpired(n, { now, timezone })) continue;
     const s = score(null, [[n.title, 10], [n.body, 2], [n.type, 1]]);
     if (terms.length && s === 0) continue;
     cards.push({

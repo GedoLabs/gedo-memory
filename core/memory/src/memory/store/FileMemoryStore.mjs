@@ -21,6 +21,7 @@
 
 import { MemoryStore } from './MemoryStore.mjs';
 import * as svc from '../memory-file.service.mjs';
+import { forgottenCopies } from '../raw-hidden.mjs';
 
 export class FileMemoryStore extends MemoryStore {
   get kind() { return 'file'; }
@@ -54,7 +55,7 @@ export class FileMemoryStore extends MemoryStore {
   countEpisodes(userId, opts) { return svc.countEpisodes(userId, opts); }
   searchEpisodes(userId, query, opts) { return svc.searchEpisodes(userId, query, opts); }
   getUnconsolidatedEpisodes(userId, opts) { return svc.getUnconsolidatedEpisodes(userId, opts); }
-  markEpisodesConsolidated(userId, episodeIds) { return svc.markEpisodesConsolidated(userId, episodeIds); }
+  markEpisodesConsolidated(userId, episodeIds, opts) { return svc.markEpisodesConsolidated(userId, episodeIds, opts); }
   incrementEpisodeUsage(userId, episodeId) { return svc.incrementEpisodeUsage(userId, episodeId); }
   incrementEpisodeCitation(userId, episodeId) { return svc.incrementEpisodeCitation(userId, episodeId); }
   setEpisodeFlag(userId, episodeId, patch, changeMeta) { return svc.setEpisodeFlag(userId, episodeId, patch, changeMeta); }
@@ -63,6 +64,8 @@ export class FileMemoryStore extends MemoryStore {
   deleteEpisode(userId, episodeId, changeMeta) { return svc.deleteEpisode(userId, episodeId, changeMeta); }
   removeEpisode(userId, episodeId, changeMeta) { return svc.removeEpisode(userId, episodeId, changeMeta); }
   existingEpisodeIds(userId, ids) { return svc.existingEpisodeIds(userId, ids); }
+  currentEpisodes(userId, ids) { return svc.currentEpisodes(userId, ids); }
+  forgottenCopies(userId, now) { return forgottenCopies(userId, now); }
 
   // ── Episode embeddings (L4 vector index) [P1] ─────────────────────
   saveEpisodeEmbedding(userId, episodeId, vector, meta) { return svc.saveEpisodeEmbedding(userId, episodeId, vector, meta); }
@@ -82,7 +85,7 @@ export class FileMemoryStore extends MemoryStore {
   getConflicts(userId) { return svc.getConflicts(userId); }
   addConflict(userId, conflict) { return svc.addConflict(userId, conflict); }
   resolveConflict(userId, conflictId, resolution) { return svc.resolveConflict(userId, conflictId, resolution); }
-  applyConflictResolution(userId, field, value) { return svc.applyConflictResolution(userId, field, value); }
+  applyConflictResolution(userId, field, value, opts) { return svc.applyConflictResolution(userId, field, value, opts); }
 
   // ── Consolidation log ─────────────────────────────────────────────
   appendConsolidationLog(userId, entry) { return svc.appendConsolidationLog(userId, entry); }

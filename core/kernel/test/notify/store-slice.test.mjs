@@ -73,6 +73,33 @@ test('收件箱：分页、未读只数 needs_you、读 / 全读 / 反馈 / snoo
   assert.equal(S.countPushedToday(u, { excludeCategories: ['task'] }), 0);
 });
 
+test('放着的、忽略了的：各读得到各的；忽略能撤回来，每一下都推一声', () => {
+  const u = 'u_put_away';
+  const make = (title, more = {}) => S.createNotification({ userId: u, type: 'task_remind', title, ...more }).id;
+  const [later, gone, plain, expired] = [make('稍后'), make('忽略'), make('没动过'), make('过期了', { expiresAt: '2000-01-01T00:00:00.000Z' })];
+  const seen = [];
+  const off = events.on('kernel.notice_changed', (p) => seen.push(p));
+  const inHour = new Date(Date.now() + 3600_000).toISOString();
+  S.updateNotificationFeedback(u, later, { snoozed_until: inHour });
+  S.updateNotificationFeedback(u, expired, { snoozed_until: inHour });
+  S.updateNotificationFeedback(u, gone, { feedback: 'dismissed' });
+  assert.equal(seen.filter((p) => p.user_id === u && p.kind === 'notification').length, 3);
+
+  const idsOf = (filter) => S.listNotifications(u, { filter }).items.map((n) => n.id);
+  assert.deepEqual(idsOf('snoozed'), [later], '过期的不算，没动过的不算');
+  assert.deepEqual(idsOf('handled'), [gone]);
+  assert.deepEqual(idsOf('unread'), [plain]);
+
+  const back = S.updateNotificationFeedback(u, gone, { feedback: null });
+  assert.deepEqual([back.feedback, back.feedback_at, back.read_at], [null, null, null]);
+  S.updateNotificationFeedback(u, later, { feedback: null, snoozed_until: null });
+  off();
+  assert.deepEqual(idsOf('unread').sort(), [later, gone, plain].sort());
+  assert.deepEqual([idsOf('snoozed'), idsOf('handled')], [[], []]);
+  S.updateNotificationFeedback(u, later, { snoozed_until: new Date(Date.now() - 1000).toISOString() });
+  assert.deepEqual(idsOf('snoozed'), [], '到点了就不算放着');
+});
+
 test('推送设备：upsert 幂等、换账号防串号、连续失败 5 次自动禁用、成功归零', () => {
   const d1 = S.upsertPushDevice({ userId: 'ua', channel: 'expo', credentials: { token: 'ExponentPushToken[x]' }, deviceId: 'dev-1', platform: 'ios' });
   const d1b = S.upsertPushDevice({ userId: 'ua', channel: 'expo', credentials: { token: 'ExponentPushToken[y]' }, deviceId: 'dev-1', platform: 'ios' });

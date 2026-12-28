@@ -9,6 +9,11 @@ import { createRealTestHost } from './helpers/real-host.mjs';
 import { createApi } from '../api.mjs';
 import { Store } from '../src/lib/store.mjs';
 import { unbindHost } from '../src/_host/binding.mjs';
+import { decideInboxBatch } from '../src/memory/inbox.service.mjs';
+import { applySupersede } from '../src/memory/supersede.mjs';
+import { createNote } from '../src/memory/knowledge-store.mjs';
+import { saveText, saveChunks } from '../src/memory/source-store.mjs';
+import { chunkDocument } from '../src/memory/chunking.mjs';
 import { addEpisode, saveDimensionAssessment, appendIdentityVersion, savePeriod, saveDecision, setEpisodeFlag, setEpisodeReasons } from '../src/memory/memory-file.service.mjs';
 
 runContractSuite('real', async () => {
@@ -26,8 +31,12 @@ runContractSuite('real', async () => {
     seedIdentity: (userId, v) => appendIdentityVersion(userId, v),
     seedPeriod: (userId, input) => savePeriod(userId, input),
     seedDecision: (userId, input) => saveDecision(userId, input),
+    seedNote: (userId, n) => createNote(userId, n),
+    saveSourceText: (userId, id, text) => { saveText(userId, id, text); saveChunks(userId, id, chunkDocument(text)); },
     seedPlanOutcome: (userId, id, outcome) => setEpisodeFlag(userId, id, { plan_outcome: outcome }),
+    seedSuperseded: (userId, id, byId) => applySupersede(userId, { newEpisodeId: byId, targetIds: [id] }),
     seedReasons: (userId, rows) => setEpisodeReasons(userId, rows),
+    decide: (userId, decisions) => decideInboxBatch({ id: userId }, decisions),
     cleanup: () => { unbindHost(); t.cleanup(); },
   };
 });

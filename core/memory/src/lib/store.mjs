@@ -18,16 +18,18 @@
  */
 import nodeCrypto from 'node:crypto';
 import { kernel, port, hasPort, plugins, emit, isBound, lazyObject } from '../_host/binding.mjs';
+import { followMergedPerson, keepDeletedPerson } from './share-scope.mjs';
 
 /** 外部会话的三种处理策略（旧 store.mjs:1425，原样）。 */
 export const SESSION_POLICIES = Object.freeze(['off', 'candidates', 'as_own']);
 
-/** 归切片的 44 个（store.slice.mjs methods(s)；touchEntity 随回合后处理、并卡 / 邀请 / PCP 种卡 / 情节连带候选四个随 me 域路由、记录取代候选随搬来的旧测试、导入候选兜底过期随定时任务、记忆条目列表与流程规则三件随上层点名的契约操作加）。 */
+/** 归切片的 45 个（store.slice.mjs methods(s)；touchEntity 随回合后处理、并卡 / 邀请 / PCP 种卡 / 情节连带候选四个随 me 域路由、记录取代候选随搬来的旧测试、导入候选兜底过期随定时任务、记忆条目列表与流程规则三件随上层点名的契约操作加）。 */
 const SLICE_METHODS = Object.freeze([
   'listCaptures', 'createCapture', 'updateCapture', 'countCaptures', 'listCapturesOfTurn',
   'findDuplicateCapture', 'getCapture', 'touchCapture', 'deleteCapturesBySource', 'deleteCapturesByConversation',
   'listEntities', 'matchEntityByName', 'setEntityAiSummary', 'upsertEntity', 'upsertEntityFact', 'getEntity', 'deleteEntity',
-  'touchEntity', 'mergeEntities', 'generateInviteToken', 'seedRelationshipsFromPcp', 'markCapturesForEpisode', 'supersedeCapturesByRecord', 'expireImportCaptures',
+  'listKeptPeople', 'releaseKeptPerson', 'listCardsAndKept',
+  'touchEntity', 'mergeEntities', 'generateInviteToken', 'seedRelationshipsFromPcp', 'markCapturesForEpisode', 'scrubDeletedCaptures', 'supersedeCapturesByRecord', 'expireImportCaptures',
   'listMemoryItems', 'listProceduralRules', 'createProceduralRule', 'updateProceduralRule', 'findPersonByInviteToken',
   'deleteMemoryItem', 'searchMemory', 'updateMemoryItem', 'createMemoryItem',
   'recordECS', 'getECSHistory', 'getImportJob',
@@ -110,6 +112,15 @@ function rollback(journal) {
  * 以及今天的真内核——core/kernel/contract/host.mjs 的 STORE_HANDLE 还没有 flush，提议见交付说明）直接回空账，
  * PG 后端下也就少了这一拍背压。没绑宿主也不抛——它只是一个「让出一拍」的点。
  */
+/**
+ * 在一个 store 缓存上下文里跑 fn（旧 store.mjs withStoreCache）：经内核门面 host.kernel.store.withStoreCache；
+ * 没绑宿主、或门面没有它时直接跑 fn（只是少了缓存，语义不变）。夜间对全体账号的循环用它共用一份整库视图。
+ */
+export function withStoreCache(fn) {
+  const facade = isBound() ? kernel()?.store?.withStoreCache : null;
+  return typeof facade === 'function' ? facade(fn) : fn();
+}
+
 export async function flushStore() {
   const st = isBound() ? kernel()?.store : null;
   if (typeof st?.flush === 'function') return (await st.flush()) ?? { pending: 0, lastError: null };
@@ -226,20 +237,36 @@ function buildFacade(k) {
     return row;
   };
 
+  /** 「不给这些人」的名单各在各家的表里（插件点 peopleLists）：把 change 交给每一家过一遍。 */
+  const rewritePeopleLists = (userId, change) => { for (const p of plugins('peopleLists')) p.rewrite(userId, change); };
+
   /**
    * 卡删了以后：旧方法同一次写里还删了 relationships 的同 id 旧行与挂在这张卡上的熟人边（connections，owner_id = 主人、
    * card_id = 卡），两张都是 avatar 的表 → 发 memory.entity_deleted { user_id, entity_id }，avatar 订阅后自己删。
    * 旧方法不管卡在不在都删那两张表，所以这里也是有 id 就发。
+   * 「不给这些人」的名单同一批写里跟着改：名字留下，卡没了照样不给。
    */
   f.deleteEntity = (userId, id) => {
-    const removed = slice('deleteEntity', [userId, id]);
+    const removed = withStoreBatch(() => {
+      const card = slice('getEntity', [userId, id]);
+      if (card) rewritePeopleLists(userId, (row, field) => keepDeletedPerson(row, card, field));
+      return slice('deleteEntity', [userId, id]);
+    });
     if (id) emitSafe('memory.entity_deleted', { user_id: userId, entity_id: id });
     return removed;
   };
 
-  /** 旧 store.mjs:8823（async）：切片并完卡，发 memory.entity_merged 让 records 改记录的 links.entity_id、avatar 删 relationships 的同 id 行。 */
+  /**
+   * 旧 store.mjs:8823（async）：切片并完卡，发 memory.entity_merged 让 records 改记录的 links.entity_id、avatar 删 relationships 的同 id 行。
+   * 「不给这些人」的名单同一批写里跟到并进去的那张上。
+   */
   f.mergeEntities = async (userId, sourceId, targetId) => {
-    const merged = slice('mergeEntities', [userId, sourceId, targetId]);
+    const merged = withStoreBatch(() => {
+      const [source, target] = [sourceId, targetId].map((id) => structuredClone(slice('getEntity', [userId, id])));
+      const card = slice('mergeEntities', [userId, sourceId, targetId]);
+      if (card) rewritePeopleLists(userId, (row, field) => followMergedPerson(row, { source, target, merged: card }, field));
+      return card;
+    });
     if (merged) emitSafe('memory.entity_merged', { user_id: userId, source_id: sourceId, target_id: targetId });
     return merged;
   };

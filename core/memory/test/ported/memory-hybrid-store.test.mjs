@@ -309,3 +309,44 @@ describe('工厂开关', () => {
     expect(memoryVectorShadowEnabled({ MEMORY_VECTOR_SHADOW: 'ON' })).toBe(true);
   });
 });
+
+describe('currentEpisodes（对话里「记下了」那一行刷新以后换成现在的样子）', () => {
+  it('改正过的顺着取代链走到现在那一版，跨月份的文件也找得到；删掉的不在里面', () => {
+    const u = uid();
+    const add = (contentRaw, at) => svc.addEpisode(u, { type: 'important_info', contentRaw, ...(at ? { createdAt: at } : {}) });
+    const untouched = add('开会尽量排在下午');
+    const [v1, v2, v3] = [add('住在静安', '2026-03-02T00:00:00.000Z'), add('住在徐汇', '2026-06-02T00:00:00.000Z'), add('住在新加坡')];
+    svc.setEpisodeFlag(u, v1.id, { status: 'superseded', superseded_by: v2.id });
+    svc.setEpisodeFlag(u, v2.id, { status: 'superseded', superseded_by: v3.id });
+    const muted = add('不让 AI 提起的');
+    svc.setEpisodeFlag(u, muted.id, { ai_excluded: true });
+    const gone = add('删掉的');
+    svc.deleteEpisode(u, gone.id);
+    const now = svc.currentEpisodes(u, [untouched.id, v1.id, v2.id, v3.id, muted.id, gone.id, 'never-existed']);
+    expect([...now].map(([id, ep]) => [id, ep.id, ep.content_raw]).sort()).toEqual([
+      [untouched.id, untouched.id, '开会尽量排在下午'], [v1.id, v3.id, '住在新加坡'], [v2.id, v3.id, '住在新加坡'], [v3.id, v3.id, '住在新加坡'],
+      [muted.id, muted.id, '不让 AI 提起的'],
+    ].sort());
+    expect(svc.currentEpisodes(uid(), [v1.id]).size).toBe(0);   // 没有记忆目录
+    expect(svc.currentEpisodes(u, []).size).toBe(0);
+    expect(new HybridMemoryStore({ index: fakeIndex(), mode: 'shadow' }).currentEpisodes(u, [v1.id]).get(v1.id).id).toBe(v3.id);
+  });
+
+  it('现在那一版删掉了的，旧版也不算数；转圈的链不会卡住', () => {
+    const u = uid();
+    const add = (contentRaw) => svc.addEpisode(u, { type: 'important_info', contentRaw });
+    const [old, latest, a, b] = [add('旧的说法'), add('新的说法'), add('甲'), add('乙')];
+    svc.setEpisodeFlag(u, old.id, { status: 'superseded', superseded_by: latest.id });
+    svc.deleteEpisode(u, latest.id);
+    svc.setEpisodeFlag(u, a.id, { status: 'superseded', superseded_by: b.id });
+    svc.setEpisodeFlag(u, b.id, { status: 'superseded', superseded_by: a.id });
+    expect([...svc.currentEpisodes(u, [old.id, a.id]).keys()]).toEqual([]);
+  });
+
+  it('锁着的时候读出来是占位：说读不了（null），不能把占位当成那句话，也不能说成删掉了', () => {
+    const u = uid();
+    const [open, sealed] = ['读得到的', '⟨sealed⟩'].map((contentRaw) => svc.addEpisode(u, { type: 'important_info', contentRaw }));
+    expect(svc.currentEpisodes(u, [open.id, sealed.id])).toBe(null);
+    expect(svc.currentEpisodes(u, [open.id]).size).toBe(1);
+  });
+});

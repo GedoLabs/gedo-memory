@@ -60,9 +60,14 @@ describe('afterTurn：回合后抽记忆（旧 conversation.service _postProcess
       { name: 'record_upsert', result: { success: true, draft_titles: ['午饭 42', ''] } },
       { name: 'capture_memory', result: { success: true, memory: { content_raw: 'x'.repeat(300) } } },
       { name: 'forget_memory', result: { success: true, forgotten_contents: ['旧地址'] } },
+      // 对话操作写下的（改了一条、填了基础事实、加了一段日子……）：直给的、经 run_gedo_action 的、等着点头的都算
+      { name: 'update_memory', result: { success: true, memory: { id: 'e9' }, on_record: [{ id: 'e9', text: '香菜现在能吃了' }] } },
+      { name: 'run_gedo_action', result: { success: true, pending_confirmation: true, on_record: [{ text: '现居：无锡' }, { text: '现在在做：产品设计' }, {}, null] } },
+      { name: 'update_memory', result: { success: false, on_record: [{ text: '没改成的' }] } },
+      { name: 'web_search', result: { success: true, on_record: '不是一份单子' } },
     ]);
     expect([...f.toolCreatedTitles].length).toBe(3);
-    expect(f.toolCapturedMemories).toEqual(['x'.repeat(200)]);
+    expect(f.toolCapturedMemories).toEqual(['x'.repeat(200), '香菜现在能吃了', '现居：无锡', '现在在做：产品设计']);
     expect(f.forgottenContents).toEqual(['旧地址']);
   });
 

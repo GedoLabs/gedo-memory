@@ -6,6 +6,7 @@
  *   emailCodeRateAllow 验证码发送，按 ip / 账号，burst 8 / 5min 回充 1
  *   watchCodeRateAllow / watchPollRateAllow  手表配对出码与轮询，按 ip
  *   widgetTokenRateAllow  桌面小组件 token 签发，按账号，burst 10 / 2.4h 回充 1（≈ 一天 10 次）
+ *   memoryWriteAllow   手动写入记忆（记一句 / 记一笔），按账号，burst 120 / 1min 回充 1
  * 10 分钟清扫一次已回满的桶（P0-B1 内存耗尽向量）。多实例部署时这里要换 Redis（v2 Phase D-3）。
  */
 // Simple in-memory token bucket per (ip + slug) to throttle public chat abuse.
@@ -211,6 +212,24 @@ export function inboundFormEmailAllow(key) {
 }
 
 // P0-B1（架构文档 H16）：限流桶 Map 原先只 get/set 不清扫——配合可伪造的 XFF，
+// 手动写入记忆（App「记一句」`POST /v1/memory/episodes`、网页「记一笔」`POST /v1/memory/capture`），两条路由共用一个桶，按账号：
+// burst 120，回充 1 个 / 分钟（≈ 一天 1,500 条）。Free 的记忆条数 12-22 起不设上限，挡脚本灌库改由这里管
+// 放得宽是有意的：离线攒下的几十条一次补发
+// 也要过得去——已装的 App 与手表把 4xx 当最终失败出队，挡错一次那句话就丢了。
+const memoryWriteRate = new Map();
+const MEMORY_WRITE_CAP = 120;
+const MEMORY_WRITE_REFILL_MS = 60_000;
+export function memoryWriteAllow(key) {
+  const now = Date.now();
+  let b = memoryWriteRate.get(key);
+  if (!b) { b = { tokens: MEMORY_WRITE_CAP, ts: now }; memoryWriteRate.set(key, b); }
+  const refill = Math.floor((now - b.ts) / MEMORY_WRITE_REFILL_MS);
+  if (refill > 0) { b.tokens = Math.min(MEMORY_WRITE_CAP, b.tokens + refill); b.ts = now; }
+  if (b.tokens <= 0) return false;
+  b.tokens -= 1;
+  return true;
+}
+
 // 每个请求都能造一个新 key，是 512m 容器里的廉价内存耗尽向量（XFF 覆盖语义已在
 // nginx 层修复，这里兜进程侧）。已完全回满的桶等价于不存在，定期清掉。
 const RATE_SWEEP_MS = 10 * 60_000;
@@ -248,6 +267,9 @@ const rateSweepTimer = setInterval(() => {
   }
   for (const [key, b] of inboundFormEmailRate) {
     if (now - b.ts > INBOUND_FORM_EMAIL_CAP * INBOUND_FORM_EMAIL_REFILL_MS) inboundFormEmailRate.delete(key);
+  }
+  for (const [key, b] of memoryWriteRate) {
+    if (now - b.ts > MEMORY_WRITE_CAP * MEMORY_WRITE_REFILL_MS) memoryWriteRate.delete(key);
   }
 }, RATE_SWEEP_MS);
 rateSweepTimer.unref?.();

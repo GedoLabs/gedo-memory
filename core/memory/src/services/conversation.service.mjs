@@ -17,7 +17,7 @@ import { Store, withStoreBatch } from '../lib/store.mjs';
 import * as Metrics from '../lib/metrics.mjs';
 import { normalizeForDedup, isNearDuplicate } from '../lib/dedup.mjs';
 import { resolveNow, toWallClock, accountTimezone } from '../lib/timezone.mjs';
-import { captureMemory, buildKnownItems, dedupMode, classifyAgainstMemory, markRestated, noveltyGateMode, assessNovelty } from '../memory/capture.mjs';
+import { captureMemory, buildKnownItems, turnEvidence, dedupMode, classifyAgainstMemory, markRestated, noveltyGateMode, assessNovelty } from '../memory/capture.mjs';
 import { slotLabel, getUnfilledSlots, getSlot, buildSlotPatches } from '../memory/core-slots.mjs';
 import { normalizeCounterpart, aboutCounterpart, exactPersonCard } from '../memory/counterpart.mjs';
 import { embedEpisodesBatch } from '../memory/embedding.mjs';
@@ -39,7 +39,7 @@ import { getMemoryStore } from '../memory/store/index.mjs';
 import { findSupersedeTargets, findValueConflicts } from '../memory/supersede.mjs';
 import { tierSweepEnabled } from '../memory/tier-maintenance.mjs';
 import { tieredWriteEnabled, tierThresholds, decideRoute, specificityOf, IMPACT_BY_IMPORTANCE, tierOf, salienceOf } from '../memory/tiering.mjs';
-import { episodeFingerprint, episodeAnnotations } from '../memory/types.mjs';
+import { episodeAnnotations } from '../memory/types.mjs';
 import { preferenceSuggestContent } from '../memory/preference-suggest-copy.mjs';
 import { recordSuggestContent } from '../records/suggest-copy.mjs';
 import { analyzeRecordDrafts, analyzeMessage, extractionPayloadFields } from './extract.service.mjs';
@@ -171,25 +171,9 @@ async function postProcessOwn(user, newMessage, conversationMessages, opts = {})
   // 整理器 v2（MEMORY_ORGANIZER）：抽出物带 evidence_span / layer / durability / record_hint，下面按它们走；关着时这些键不存在
   const organizer = organizerEnabled();
 
-  // 证据（信任面 V1 §3.2）：本轮用户的原话。必须在**这一刻**采集——确认可能发生在
-  // 几天后，那时上下文早没了，「凭什么记的」就永远补不回来。只留摘录不留全文：
-  // 证据是给人一眼核对的，不是第二份内容库。
-  const evidenceOfTurn = (ext = null) => {
-    const said = String(newMessage || '').trim();
-    if (!said) return [];
-    // 整理器 v2：模型照抄的原话（normalizeExtraction 已核过是本轮的子串）当摘录——它正是支撑这一条的那几句，
-    // 比「本轮前 300 字」准；hash 仍按整轮算（raw-hidden 据此找原文）。关着时 ext 没有这个键，照旧。
-    const excerpt = organizer && ext?.evidence_span ? ext.evidence_span : said.slice(0, 300);
-    return [{
-      kind: 'turn',
-      excerpt,
-      hash: episodeFingerprint('turn', said),
-      conversation_id: opts.conversationId || null,
-      // 本轮链路号：原文层同一轮的两条条目也带着它——记忆被删 / 标 AI 不可见时据此找到原话（raw-hidden.mjs）
-      turn_id: opts.turnId || null,
-      captured_at: new Date().toISOString(),
-    }];
-  };
+  // 证据（信任面 V1 §3.2）：本轮用户的原话。整理器 v2：模型照抄的那几句（normalizeExtraction 已核过是本轮的子串）
+  // 正好支撑这一条，比「本轮前 300 字」准；关着时 ext 没有这个键，照旧
+  const evidenceOfTurn = (ext = null) => turnEvidence(newMessage, { excerpt: organizer ? ext?.evidence_span : null, conversationId: opts.conversationId, turnId: opts.turnId });
 
   // ── 分级存储（记忆模块优化方案 2026-10 §4.3）────────────────────────────────
   // `MEMORY_TIERED_WRITE=on` 时按路由表分层：normal 档以 provisional 态落活跃层、低分件落冷藏层、高价值但没把握的

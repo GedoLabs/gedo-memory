@@ -14,7 +14,7 @@
 
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { verifyPassword } from './crypto.mjs';
-import { findBannedByEmail } from './ban.mjs';
+import { findBlockedByEmail } from './ban.mjs';
 
 const GOOGLE_ISSUERS = ['https://accounts.google.com', 'accounts.google.com'];
 const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
@@ -165,7 +165,8 @@ export function resolveSocialLogin({ store, verified, inviteCode = '', requireIn
 
   // 换个写法（gmail 加点、+后缀）的邮箱是一个被封的号：不建号（ACCOUNT_BAN_AND_APPEAL_2026-12 §5）。
   // 已经存在的被封账号走上面 1) / 2) 回去，在 finishFirstFactor 里拦。
-  const banned = typeof store.listAllUsers === 'function' ? findBannedByEmail(store.listAllUsers(), email) : null;
+  // 因违规被封后注销的邮箱留了墓碑（D5，store.emailTombstoneFor）：同样不建号，回同一个 403
+  const banned = findBlockedByEmail(store, email);
   if (banned) return { error: 'account_banned', status: 403, banned };
 
   if (requireInvite) {

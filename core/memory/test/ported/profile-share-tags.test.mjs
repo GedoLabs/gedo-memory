@@ -3,7 +3,7 @@
 /**
  * 画像文字接模型打标（10-13）：画像整合会把原话改写成关键词表认不出的转述（10-11 三轮漏挡都是这个形状），
  * 情节早有模型标，画像只有关键词。这里钉住：
- *   ① 关键词认不出的那几句（看心理咨询、去寺庙、攒钱辞职、医生放行）打标之前照旧给出去——这正是缺口；
+ *   ① 打标之前：说到身体的（看心理咨询）先按「拿不准」不给（12-24）；关键词认不出的另两句（去寺庙、攒钱辞职）照旧给出去——剩下的缺口；
  *   ② 打过标之后默认档不给，「敏感类：只给概括」换成一句概括、「给」原样给；
  *   ③ 整合改写过的句子是新键：旧键清掉，新句子没打过标就照旧按关键词判（不会因为缓存里有旧标就误判）；
  *   ④ 定时打标那一轮情节打完接着打画像；记忆目录不在时不建目录（注销后别把目录长回来）。
@@ -64,13 +64,16 @@ function seedUser() {
 const dims = (p) => p.semantic.dimensions;
 
 describe('画像文字的模型标', () => {
-  it('① 打标之前：关键词认不出的那几句照旧给出去（缺口本身）', () => {
+  it('① 打标之前：说到身体的先不给；关键词认不出的另两句照旧给出去（剩下的缺口）', () => {
     const u = seedUser();
     for (const t of [COUNSELOR, TEMPLE, SAVING]) expect(Share.sensitiveOfText(t)).toEqual([]);
     const p = Reads.readProfile(u.id);
-    expect(dims(p).growth.patterns).toContain(COUNSELOR);
+    expect(dims(p).growth).toEqual({});
     expect(dims(p).career.summary).toBe(SAVING);
     expect(p.identity.values.top_priorities).toContain(TEMPLE);
+    // 只接了世界的账号从不打标：世界那份照旧只按关键词，不然这一句永远拿不出来
+    const world = Reads.readProfile(u.id, { share: Share.readShare(null, { defaults: Share.WORLD_DEFAULT_SHARE }) });
+    expect(dims(world).growth.patterns).toContain(COUNSELOR);
   });
 
   it('② 打过标之后：默认档不给；只给概括＝一句概括；给＝原样', async () => {

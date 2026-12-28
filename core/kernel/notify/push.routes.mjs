@@ -34,6 +34,8 @@ export function createRoutes(ctx) {
       const device = store.upsertPushDevice({
         userId: user.id, channel, credentials, deviceId: device_id,
         platform: platform || null, appVersion: app_version || null, locale: locale || null,
+        // 图标上写哪个数：'waiting'＝「等你确认」的数，别的一律当没说（没读的通知数，老 App 就是这样）
+        badge: body.badge === 'waiting' ? 'waiting' : null,
       });
       return sendJson(res, 200, {
         ok: true,

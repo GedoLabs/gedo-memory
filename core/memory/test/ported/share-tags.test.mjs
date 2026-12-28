@@ -150,6 +150,23 @@ describe('③ 读的那一侧：模型的标与关键词现判取并集', () => 
     expect(JSON.stringify(all.items)).not.toMatch(/others_privacy|tagged_at|"sensitive"/);
   });
 
+  it('还没打标（刚记下，或头一次接上外部 AI）：说到身体的先不给，打了标听模型的；世界那份等不来标，不走这条', async () => {
+    const u = seed(); connect(u);
+    ep(u, 'Northwind 那周体检结果不太好');
+    ep(u, 'Northwind 那阵子老是头疼');
+    ep(u, 'Northwind 团建定在周六');
+    const found = async () => (await Reads.searchMemories(u.id, { query: 'Northwind', limit: 10 })).items.map((i) => i.content_raw).sort();
+    const recent = (share) => Reads.recentMemories(u.id, { limit: 10, ...(share ? { share } : {}) }).items.map((i) => i.content_raw).sort();
+    expect(await found()).toEqual(['Northwind 团建定在周六']);
+    expect(recent()).toEqual(['Northwind 团建定在周六']);
+    expect(Reads.countShared(u.id)).toEqual({ visible: 1, withheld: 2, closed: 0 });
+    expect(recent(Share.readShare(null, { defaults: Share.WORLD_DEFAULT_SHARE })))
+      .toEqual(['Northwind 团建定在周六', 'Northwind 那阵子老是头疼'].sort());
+    // 模型都说不敏感：头疼那条放出来；体检字面上就是健康，照挡
+    await Tags.tagUser(u.id, { runTaskFn: fakeModel().run });
+    expect(await found()).toEqual(['Northwind 团建定在周六', 'Northwind 那阵子老是头疼'].sort());
+  });
+
   it('拿不准（maybe）的按敏感处理：默认档不给，只给概括时给一句', async () => {
     const u = seed(); connect(u);
     ep(u, 'Northwind 那件事我还没想好');

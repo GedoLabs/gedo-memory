@@ -12,6 +12,8 @@ runContractSuite('fake', () => {
     seedEpisode: (userId, f) => api.__seed.episode(userId, f), seedDimensionAssessment: (userId, a) => api.__seed.dimensionAssessment(userId, a),
     seedIdentity: (userId, v) => api.__seed.identity(userId, v), seedPeriod: (userId, input) => api.__seed.period(userId, input),
     seedDecision: (userId, input) => api.__seed.decision(userId, input),
+    seedNote: (userId, n) => api.__seed.note(userId, n), saveSourceText: (userId, id, text) => api['sources.saveText'](userId, id, text),
     seedPlanOutcome: (userId, id, outcome) => api.__seed.planOutcome(userId, id, outcome),
-    seedReasons: (userId, rows) => api.__seed.reasons(userId, rows) };
+    seedSuperseded: (userId, id, byId) => api.__seed.superseded(userId, id, byId),
+    seedReasons: (userId, rows) => api.__seed.reasons(userId, rows), decide: async (userId, decisions) => api.__seed.decide(userId, decisions) };
 });

@@ -119,6 +119,7 @@ L3 工作记忆有意**不进** `.gmp`:它是短期的、易过期的,导出/导
 - `files` 列出包里**除 `manifest.json` 外**的每个文件:包内路径、对该文件 UTF-8 字节的 SHA-256、字节数,能数的再给条数(`items`)。
 - `counts` 是各层条数(manifest.stats 不收的 `entities` / `records` 也在这里)。
 - `omitted` 写导出方**刻意没放进包**的东西,不许悄悄少给:`episodes_excluded_by_owner`(本人标了「不让 AI 提起」的)、
+  `episodes_closed_to_outside_ai`(本人只对外面的 AI 关上的;旧版本和过了期的也不在包里,不另计数;它们出自的那几轮对话、别处可能重复它们的几段,同样不在包里)、
   `episodes_failed_validation`(不合 schema 的)、`episodes_over_limit` + `episode_limit`(超过条数上限的最旧那些)。
 - 人工核对:`shasum -a 256 <文件>` 与清单比;包里的 `START-HERE.md` 写了同样的说明。
 

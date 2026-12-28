@@ -102,7 +102,7 @@ export function activityHappened(userId, line) {
 }
 
 /**
- * @param {'notification'|'inbox'|'sources'|'world'} kind  sources＝来源库里某条来源的状态或进度变了
+ * @param {'notification'|'inbox'|'sources'|'world'|'waiting'} kind  sources＝来源库里某条来源的状态或进度变了；waiting＝「等你确认」的数可能变了
  * @param {{ world_id?: string }} [extra]  kind 'world' 时必带 world_id（只带这个，不带正文）
  */
 export function noticeChanged(userId, kind, extra = {}) {

@@ -196,6 +196,13 @@ export const PLUGIN_POINTS = Object.freeze({
       ingest: m('(data, { shared })', '{ retry, matched, results } —— 收件地址是分身邮箱时由它收', []),
     }),
   }),
+  peopleLists: Object.freeze({
+    provider: 'connect（各家 AI 与各个世界的共享范围）· 世界（来路的同意；经组合根的云端挂点）',
+    cardinality: 'many',
+    methods: Object.freeze({
+      rewrite: m('(userId, change)', 'void —— 卡删了、并了，「不给这些人」的名单要跟着改（lib/share-scope.mjs）：名单各在各家的表里，把这个人的每一份过一次 change(那一份, 名单在哪一格)，回新的一份就换上，回 null 不用动。同步，与删卡、并卡同一批写：抛了，卡也不动', []),
+    }),
+  }),
 });
 
 /** 方案 §3.4 写的 8 个端口 → 定稿的去处（core/kernel/contract/host.mjs 定了有状态的内核经 host.kernel）。 */

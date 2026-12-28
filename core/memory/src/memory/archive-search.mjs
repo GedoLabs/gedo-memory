@@ -21,13 +21,14 @@
  */
 
 import { embedQuery, isCurrentChunkVector } from './embedding.mjs';
-import { listSources, readChunks, isCodingSessionSource } from './source-store.mjs';
-import { mayProcessWithAI } from './source-privacy.mjs';
+import { closedToAi, getSource, listSources, readChunks } from './source-store.mjs';
 
 /** 单次检索最多读几个来源的 chunks.jsonl（按最近更新优先）。 */
 const MAX_SOURCES_SCANNED = 60;
 /** 单次检索最多打分几个块（跨来源累计）。 */
 const MAX_CHUNKS_SCANNED = 4000;
+/** 只在一份里挑时，他这句话最多取这么多个词去对：贴了一大段再问的，不为它把主线程占住。 */
+const MAX_QUERY_WORDS = 120;
 
 /** 中英分词（与 query/块共用；轻量、无依赖）。 */
 function segments(text) {
@@ -62,29 +63,48 @@ function keywordHits(querySegs, chunkLower) {
 }
 
 /**
+ * 只在一份里挑段落时的切法：中文、假名两个字一切。整句连着写的，按上面那样切出来的几乎对不上原文。
+ * 他这句话里的字，在这一份里越少见的越算数：「合同」一份合同里到处都是，「押金」只在那一条。
+ * @returns {(text: string) => number} 一段文字对上了多少，0–1
+ */
+function matcherIn(query, chunks) {
+  const words = new Set();
+  for (const run of query.toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]+|[\p{Script=Latin}\p{N}]{2,}/gu) || []) {
+    if (/[\p{Script=Latin}\p{N}]/u.test(run)) words.add(run);
+    else for (let i = 0; i + 2 <= run.length; i += 1) words.add(run.slice(i, i + 2));
+  }
+  const texts = chunks.map((c) => String(c.text || '').toLowerCase());
+  const weights = [...words].slice(0, MAX_QUERY_WORDS).map((w) => [w, texts.filter((t) => t.includes(w)).length])
+    .filter(([, n]) => n > 0).map(([w, n]) => [w, Math.log(1 + texts.length / n)]);
+  const all = weights.reduce((sum, [, x]) => sum + x, 0);
+  return (text) => {
+    const low = text.toLowerCase();
+    return all ? weights.reduce((sum, [w, x]) => sum + (low.includes(w) ? x : 0), 0) / all : 0;
+  };
+}
+
+/**
  * @param {string} userId
- * @param {{ q: string, collectionId?: string|null, limit?: number,
+ * @param {{ q: string, collectionId?: string|null, sourceId?: string|null, limit?: number,
  *           maxSources?: number, maxChunks?: number }} opts
  *   collectionId 给定 → 只搜该资料集；缺省 → 搜全部入集来源（档案层整体）。
+ *   sourceId 给定 → 只在这一份里挑（用户指着它问），归没归主题都行；这时每条多给 `i`（第几块）。敏感的、编程会话照样挡。
  * @returns {Promise<Array<{source_id, title, text, score, collection_id}> & {truncated?: boolean}>}
  *   数组上挂 `truncated` 标记（命中预算护栏时为 true）。
  */
 export async function archiveSearch(userId, {
-  q, collectionId = null, limit = 8,
+  q, collectionId = null, sourceId = null, limit = 8,
   maxSources = MAX_SOURCES_SCANNED, maxChunks = MAX_CHUNKS_SCANNED,
 } = {}) {
   const query = String(q || '').trim();
   if (!query) return [];
 
-  const all = listSources(userId)
-    .filter((s) => (collectionId ? s.collection_id === collectionId : !!s.collection_id))
-    // 敏感资料不进档案检索（信任面 V3 §7 K-1）：这条通道是**模型主动查档**，
-    // 命中即注入。用户仍然可以在知识库里自己搜到它、打开它——「存下来」与
-    // 「给 AI 看」是两件事，这里守的是后一件。
-    .filter((s) => mayProcessWithAI(s))
-    // 导入的编程会话只出记忆候选，原文不进这条路（AI_CODING_SESSIONS_IMPORT_SPEC §7 第 2 条）。
-    // 上传时已不许入资料集；这里再挡一道，免得哪天有人给它们加上 collection_id。
-    .filter((s) => !isCodingSessionSource(s));
+  const all = (sourceId ? [getSource(userId, sourceId)].filter(Boolean)
+    : listSources(userId).filter((s) => (collectionId ? s.collection_id === collectionId : !!s.collection_id)))
+    // 关着的不进档案检索（信任面 V3 §7 K-1）：这条通道是**模型主动查档**，命中即注入。用户仍然可以在知识库里
+    // 自己搜到它、打开它——「存下来」与「给 AI 看」是两件事，这里守的是后一件。
+    // 导入的编程会话上传时已不许入资料集（AI_CODING_SESSIONS_IMPORT_SPEC §7 第 2 条），这里一并挡着。
+    .filter((s) => !closedToAi(s));
   if (!all.length) return [];
 
   // O3 护栏①：来源数封顶。listSources 已按 created_at 倒序，取最近的——
@@ -101,6 +121,7 @@ export async function archiveSearch(userId, {
   outer:
   for (const src of sources) {
     const chunks = readChunks(userId, src.id);
+    const matched = sourceId ? matcherIn(query, chunks) : null;
     for (const chunk of chunks) {
       // O3 护栏②：跨来源累计块数封顶，超预算立刻收工（已扫部分照常返回）
       if (chunksScanned >= maxChunks) { truncated = true; break outer; }
@@ -108,9 +129,9 @@ export async function archiveSearch(userId, {
       const text = String(chunk.text || '');
       if (!text) continue;
       const cos = queryVec && isCurrentChunkVector(chunk) ? cosine(queryVec, chunk.embedding) : null;
-      const hits = querySegs.length ? keywordHits(querySegs, text.toLowerCase()) : 0;
+      const hits = !matched && querySegs.length ? keywordHits(querySegs, text.toLowerCase()) : 0;
       // 关键词归一：3 次命中记满分（长查询不至于压过向量路）
-      const kwNorm = Math.min(1, hits / 3);
+      const kwNorm = matched ? matched(text) : Math.min(1, hits / 3);
       const score = cos != null ? 0.7 * cos + 0.3 * kwNorm : kwNorm;
       if (score > 0) {
         scored.push({
@@ -121,6 +142,7 @@ export async function archiveSearch(userId, {
           collection_id: src.collection_id || null,
           // 第几页 / 第几张幻灯片 / 哪张表（chunking 的 loc；老来源的块没有）
           ...(chunk.meta?.loc ? { loc: chunk.meta.loc } : {}),
+          ...(sourceId ? { i: chunk.i } : {}),
         });
       }
     }

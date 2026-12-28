@@ -11,16 +11,22 @@ import * as SourceStore from '../src/memory/source-store.mjs';
 import {
   getDimensionAssessmentHistory, countEpisodes, listEpisodes, getProfile, updateProfile, getWorkingMemory, getLatestIdentity,
   getLatestAssessment, getAssessmentVersions, getAssessmentDraft, saveAssessmentDraft, appendAssessmentVersion, clearAssessmentDraft,
-  getDimensionAssessment, listPeriods, listDecisions,
+  getDimensionAssessment, listPeriods, listDecisions, saveDecision, deleteDecision,
 } from '../src/memory/memory-file.service.mjs';
-import { visibleEpisodeIds } from '../src/mcp/memory-reads.mjs';
+import { visibleEpisodeIds, visitorProfile } from '../src/mcp/memory-reads.mjs';
 import { isMemoryPaused } from '../src/memory/context-builder.mjs';
 import { shapeDecisions, pausedDecisions } from './world-reads.mjs';
+import { shareForOwner } from '../src/lib/share-scope.mjs';
 import { shapeEvents, pausedEvents, shapeConflicts, pausedConflicts, shapeEntities, shapeDimensions, shapeIdentityModel, shapeBasics, shapeReasons, pausedReasons, defaultShare, confirmDimensionLevel } from './world-reads.mjs';
 import { normalizeLang } from '../src/lib/language.mjs';
 import { worldClassesOf } from './world-classes.mjs';
-import { nextAsk, openGuessCount, relativeTimesFor } from '../src/memory/asks.service.mjs';
-import { askV2On } from '../src/memory/ask-bank.mjs';
+import { sameDayOf } from './same-day.mjs';
+import { createPointed } from './pointed.mjs';
+import { archiveSearch } from '../src/memory/archive-search.mjs';
+import { getNote, listEvents, noteExpired } from '../src/memory/knowledge-store.mjs';
+import { recordIdOfEpisode } from '../src/memory/record-link.mjs';
+import { nextAsk, openGuesses, openGuessCount, relativeTimesFor } from '../src/memory/asks.service.mjs';
+import { askV2On, quietReason } from '../src/memory/ask-bank.mjs';
 
 const nowIso = () => new Date().toISOString();
 /** 旧 CareAgent：同类关怀被拒满这么多次就停推。 */
@@ -33,6 +39,16 @@ import { basicsCandidate, entityCandidate, periodCandidate, samePeriod, valueKey
 import { correctionYear, correctionChange, correctionKey, correctionCandidate, correctionExcerpt, episodePlace } from './proposals.mjs';
 import { lookupPlace, detectPlacesInText } from '../src/lib/geo/cities.mjs';
 import { isSealedPlaceholder } from '../src/lib/vault-codec.mjs';
+import { buildInboxSnapshot, decideInboxBatch, processCaptureDecisions, putCapturesBack, undoCapturesBatch } from '../src/memory/inbox.service.mjs';
+import { captureToCandidate } from '../src/services/conversation.service.mjs';
+import { langOf } from '../src/memory/engines/i18n.mjs';
+import { accountTimezone, resolveNow, toWallClock } from '../src/lib/timezone.mjs';
+import * as W from './waiting.mjs';
+import { deleteEpisodeWithHistory } from '../src/memory/capture.mjs';
+import { listChanges } from '../src/memory/change-log.mjs';
+import { publish } from '../src/_host/events.mjs';
+import { nameFinder } from '../src/memory/entity-match.mjs';
+import { episodeTouched, withoutFact } from './take-back.mjs';
 
 /**
  * 世界给的地点（{ city?, district?, country? }，今天只给得出城或街区的名字）归一成情节上的样子 { name, city, country, entity_id }：
@@ -56,12 +72,25 @@ function correctionPlace(input) {
 
 const store = Store();
 
+// ── 「等你确认」（./waiting.mjs 归类，这里只管取）──
+const waitingLang = (userId, lang) => langKey(lang ? normalizeLang(lang) : langOf(userId));
+const weekAgo = () => new Date(Date.now() - 7 * 86_400_000).toISOString();
+const inboxOf = (userId) => buildInboxSnapshot({ id: userId }, { itemsLimit: Infinity });
+/** 候选原行，按编号取。整份里条条都要看一眼原行，先一次取齐，不一条条去表里找。 */
+const captureOf = (userId) => { let by; return (id) => (by ??= new Map(['pending', 'provisional'].flatMap((status) => store.listCaptures(userId, { status, limit: 100000, maxAgeDays: 36500 })).map((c) => [c.id, c]))).get(id) ?? null; };
+/** 这个名字现有的那张卡，认法和收下那一刻一样。整份里条条都要认，卡只取一次。 */
+const cardOf = (userId) => { let find; return (name) => (find ??= nameFinder(store.listEntities(userId)))(name)?.id ?? null; };
+const inboxView = (userId, snapshot, lang) => W.shapeInbox(snapshot, { lang, captureOf: captureOf(userId), cardOf: cardOf(userId) });
+const sourceNameOf = (userId) => (id) => SourceStore.getSource(userId, id)?.title || null;
+const decidedRows = (userId, status) => store.listCaptures(userId, { status, limit: 100000 });
+const decided = (userId) => [...decidedRows(userId, 'confirmed'), ...decidedRows(userId, 'rejected')];
+
 // 旧 lib/dedup.mjs captureText / captureDedupKey 的待办分支（findPendingTask 只比待办）
 const taskText = (payload = {}) => String(payload.title || payload.content || '');
 const taskDedupKey = (payload = {}) => `task|${normalizeForDedup(taskText(payload))}|${payload.due_date || ''}`;
 const lower = (v) => String(v ?? '').toLowerCase();
 const needUser = (op, userId) => { if (!userId) throw Object.assign(new Error(`${op}: userId is required`), { code: 'invalid' }); };
-const cardsOf = (userId) => { try { return store.listEntities(userId) || []; } catch { return []; } };
+const cardsOf = (userId) => { try { return store.listCardsAndKept(userId) || []; } catch { return []; } };
 
 export const ADDED_IMPL = Object.freeze({
   // ── 给 Gedo 世界的五个只读口──
@@ -139,6 +168,11 @@ export const ADDED_IMPL = Object.freeze({
     needUser('reads.identityModel', userId);
     return shapeIdentityModel({ identity: getLatestIdentity(userId) });
   },
+  /** 分身对访客说的那几样：你只对外面的 AI 关上的，那几格里也不带。 */
+  'reads.visitorProfile'(userId) {
+    needUser('reads.visitorProfile', userId);
+    return visitorProfile(userId);
+  },
   /** G5 */
   'reads.basics'(userId, { share } = {}) {
     needUser('reads.basics', userId);
@@ -161,6 +195,7 @@ export const ADDED_IMPL = Object.freeze({
     needUser('asks.openGuessCount', userId);
     return openGuessCount(userId);
   },
+  'asks.quietReason': (text) => quietReason(text),
   'time.inferredTimes'(userId, { lang = null } = {}) {
     needUser('time.inferredTimes', userId);
     try { return relativeTimesFor(userId, { lang }); } catch { return {}; }
@@ -248,6 +283,14 @@ export const ADDED_IMPL = Object.freeze({
     const row = store.createCapture(userId, decisionCandidate({ decision, origin, ref, lang: langKey(store.getSettings(userId)?.language) }));
     return { status: 'pending', receipt_id: row.id };
   },
+  /** 你自己点出来的一条决定（chat：认了一条发现，记成决定）：直接写下，不进待确认。 */
+  'decisions.add'(userId, { from_finding = null, ...input } = {}) {
+    if (!userId) throw Object.assign(new Error('decisions.add: userId is required'), { code: 'invalid' });
+    try { return saveDecision(userId, { ...input, source: 'user' }, { from_finding }); }
+    catch (e) { throw Object.assign(new Error(`decisions.add: ${e.message}`), { code: 'invalid' }); }
+  },
+  'decisions.get'(userId, id) { return (userId && id && (listDecisions(userId).decisions || []).find((d) => d.id === String(id))) || null; },
+  'decisions.remove'(userId, id) { return Boolean(userId && id) && deleteDecision(userId, String(id)); },
   /** 提议一张图鉴卡：同名的卡已经有了回 already（带卡 id）；同名的提议已在等你回那一条。 */
   'entities.propose'(userId, { name, entity_type = 'person', relation = null, origin = 'world', ref = null } = {}) {
     if (!userId) throw Object.assign(new Error('entities.propose: userId is required'), { code: 'invalid' });
@@ -273,6 +316,8 @@ export const ADDED_IMPL = Object.freeze({
   'time.lifeEventKindOf': (text) => detectLifeEventKind(String(text ?? '')) || null,
   /** 给世界的待办标题判类（G15 跟进）：记忆的敏感类 + 关系和婚育，同 reads.events 那一套。 */
   'share.worldClassesOfText': (text) => worldClassesOf({ text: String(text ?? '') }),
+  /** 存着的一份范围 → 给你自己看的那一份：名单里已经没有人物卡的，说得出他叫什么。 */
+  'share.forOwner': (row, cards, field) => shareForOwner(row, cards, field),
   /** 健康页的 memory_store 格子：向量索引后端的名字。 */
   'health': () => ({ memory_store: String(getMemoryStore().kind) }),
   // ── 候选 ──
@@ -287,12 +332,16 @@ export const ADDED_IMPL = Object.freeze({
     if (!store.getCapture(userId, captureId)) return false;
     return !!store.updateCapture(userId, captureId, { status: 'rejected', rejected_reason: String(reason || 'withdrawn_by_sender'), decided_at: at || nowIso() });
   },
+  async 'inbox.decide'(userId, decisions = []) {
+    needUser('inbox.decide', userId);
+    return processCaptureDecisions({ id: userId }, decisions);
+  },
   // ── 人物卡 ──
   'entities.matchByName': (userId, name, opts = {}) => store.matchEntityByName(userId, name, opts),
   'entities.upsert': (userId, patch = {}) => store.upsertEntity(userId, patch),
   'entities.upsertFact': (userId, entityId, fact = {}) => store.upsertEntityFact(userId, entityId, fact),
   'entities.touch': (userId, entityId, ts) => store.touchEntity(userId, entityId, ...(ts ? [ts] : [])),
-  'entities.list': (userId, opts = {}) => store.listEntities(userId, opts),
+  'entities.list': (userId, { type, kept } = {}) => (kept ? store.listCardsAndKept(userId).filter((e) => !type || e.entity_type === type) : store.listEntities(userId, { type })),
   'entities.seedFromPcp': (userId, entries = []) => store.seedRelationshipsFromPcp(userId, entries),
   /** Store 适配器的 deleteEntity：删卡后（只要给了 id）发 memory.entity_deleted。 */
   'entities.delete': (userId, id) => !!store.deleteEntity(userId, id),
@@ -315,6 +364,27 @@ export const ADDED_IMPL = Object.freeze({
     const saved = store.upsertEntity(ownerId, { id: card.id, facts: [...(card.facts || []), { k: String(k), v: String(v) }] });
     return saved ? { id: saved.id } : null;
   },
+  /** 撤回上面加的那一句；字改过了的留着。 */
+  'entities.takeBackFact'(ownerId, cardId, fact) {
+    const card = ownerId && cardId ? store.getEntity(ownerId, String(cardId)) : null;
+    const { facts, left } = withoutFact(card?.facts, fact);
+    if (left) return left;
+    store.upsertEntity(ownerId, { id: card.id, facts });
+    return 'restored';
+  },
+  /** 撤回 capture.write 刚写的那一条；你后来动过的留着。删法与记忆页删一条相同。 */
+  'capture.takeBack'(userId, itemId) {
+    const item = itemId ? store.listMemoryItems(userId).find((x) => x.id === itemId) : null;
+    if (!item) return 'gone';
+    const ep = listEpisodes(userId, { limit: 100000, includeExcluded: true, includeSuperseded: true })
+      .find((e) => e.legacy_item_id === item.id || e.id === item.content_struct?.episode_id);
+    // 情节没写成、只落了旧层那半条的：收掉它
+    if (!ep) return store.deleteMemoryItem(userId, item.id) ? 'restored' : 'gone';
+    if (episodeTouched(ep, item, listChanges(userId, { episodeIds: [ep.id] }))) return 'changed';
+    if (!deleteEpisodeWithHistory({ store, userId, episodeId: ep.id }).removed) return 'gone';
+    publish('memory.ai_scope_narrowed', { user_id: userId, reason: 'memory_deleted' });
+    return 'restored';
+  },
   // ── 条目、状态、八维 ──
   'items.list': (userId) => store.listMemoryItems(userId),
   'ecs.history': (userId, opts = {}) => store.getECSHistory(userId, opts),
@@ -322,6 +392,16 @@ export const ADDED_IMPL = Object.freeze({
   // ── 情节、画像、工作记忆、身份、测评（引擎自己的文件）──
   'episodes.count': (userId, opts = {}) => countEpisodes(userId, opts),
   'episodes.list': (userId, opts = {}) => listEpisodes(userId, opts),
+  'episodes.sameDay': (userId, episodeId) => sameDayOf(listEpisodes(userId, { limit: 100000, includeExcluded: true, includeSuperseded: true }), episodeId, {
+    timezone: accountTimezone(store.getSettings(userId)), recordIdOf: recordIdOfEpisode,
+  }),
+  // 用户指着的一份资料、一条笔记、一条记忆：规矩在 ./pointed.mjs
+  'pointed.read': createPointed({
+    sources: SourceStore, notes: { getNote, noteExpired, listEvents },
+    searchOne: (userId, sourceId, { q, limit }) => archiveSearch(userId, { q, sourceId, limit }),
+    listEpisodes: (userId) => listEpisodes(userId, { limit: 100000, includeExcluded: true, includeSuperseded: true }),
+    timezoneOf: (userId) => accountTimezone(store.getSettings(userId)),
+  }),
   'profile.get': (userId) => getProfile(userId),
   'profile.update': (userId, patch = {}, opts = {}) => updateProfile(userId, patch, opts),
   'reads.working': (userId) => getWorkingMemory(userId),
@@ -351,6 +431,53 @@ export const ADDED_IMPL = Object.freeze({
     store.deleteCapturesBySource(userId, sourceId);
     SourceStore.deleteSource(userId, sourceId);
     return true;
+  },
+  // ── 12-24 chat 点名：「等你确认」──
+  'waiting.list'(userId, { lang = null, now = null } = {}) {
+    needUser('waiting.list', userId);
+    const L = waitingLang(userId, lang);
+    const at = resolveNow(now);
+    const snapshot = inboxOf(userId);
+    const { batches, ...inbox } = inboxView(userId, snapshot, L);
+    const checks = W.shapeChecks(listEpisodes(userId, { limit: 100000, includeSuperseded: true, lifeOnly: true }), {
+      dismissed: getProfile(userId)?.semantic_memory?.life?.dismissed_conflicts || [],
+      today: toWallClock(accountTimezone(store.getSettings(userId)), at).slice(0, 10), at: at.toISOString(),
+    });
+    return {
+      ...inbox, batches: batches.map(W.batchSummary), ...checks,
+      guesses: askV2On() ? W.shapeGuesses(openGuesses(userId, { lang: L, now: at })) : [],
+      kept: W.shapeKept(snapshot, W.acceptedBatches(decidedRows(userId, 'confirmed'), { since: weekAgo(), nameOf: sourceNameOf(userId) })),
+    };
+  },
+  'waiting.batch'(userId, key, { lang = null } = {}) {
+    needUser('waiting.batch', userId);
+    const b = inboxView(userId, inboxOf(userId), waitingLang(userId, lang)).batches.find((x) => x.head.key === key);
+    return b ? W.batchDetail(b) : null;
+  },
+  async 'waiting.decide'(userId, { batch, accept = [], drop = [], edits = {}, batch_id = null, more = false } = {}) {
+    needUser('waiting.decide', userId);
+    const items = inboxOf(userId).items.filter((it) => !it.conflict && W.batchKeyOf(it) === batch);
+    // 接着上一段发的时候，这一批可能已经只剩几条，也可能一条不剩：后一种回 null，客户端当作已经处理完
+    if (!items.length) return null;
+    return W.decideInBatch({
+      items, accept, drop, edits, more, batchId: W.BATCH_ID.test(String(batch_id || '')) ? batch_id : W.newBatchId(), canUndo: W.batchUndoable(items[0].origin),
+      known: (id) => !!store.getCapture(userId, id),
+      run: (decisions, opts) => decideInboxBatch({ id: userId }, decisions, opts),
+    });
+  },
+  async 'waiting.undo'(userId, { kind, key, ids, max } = {}) {
+    needUser('waiting.undo', userId);
+    const user = { id: userId };
+    const putBack = (rows) => W.undoEach(rows, (some) => putCapturesBack(user, some), { max });
+    if (Array.isArray(ids)) return putBack(ids.map((id) => store.getCapture(userId, String(id))).filter(Boolean));
+    if (key && W.PUT_BACK.includes(kind)) return putBack(W.ofBatch(decided(userId), { kind, key: String(key), since: weekAgo() }));
+    if (!key || !Object.hasOwn(W.UNDO_BY, String(kind))) throw Object.assign(new Error('waiting.undo: ids, or kind and key, are required'), { code: 'invalid' });
+    return W.undoAll((limit) => undoCapturesBatch(user, { [W.UNDO_BY[kind]]: String(key), limit }), { max });
+  },
+  'waiting.handled'(userId, { lang = null, limit = 50 } = {}) {
+    needUser('waiting.handled', userId);
+    const L = waitingLang(userId, lang);
+    return W.shapeHandled(decided(userId), { since: weekAgo(), candidateOf: (c) => captureToCandidate(c, L), nameOf: sourceNameOf(userId), lang: L, limit });
   },
   /** 旧 store.createCapture：同内容待确认的已在就返回那一条（切片里的 findDuplicate 与旧树同口径）。 */
   'inbox.propose'(userId, candidate = {}) {

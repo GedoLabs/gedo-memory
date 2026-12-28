@@ -28,6 +28,7 @@ import * as feedbackReward from './templates/feedback-reward.mjs';
 import * as securityAlert from './templates/security-alert.mjs';
 import * as accountSuspended from './templates/account-suspended.mjs';
 import * as accountRestored from './templates/account-restored.mjs';
+import * as dataExportReady from './templates/data-export-ready.mjs';
 
 const TEMPLATES = {
   // P0 — transactional (3-lang)
@@ -54,6 +55,8 @@ const TEMPLATES = {
   // 账号封禁与解封（ACCOUNT_BAN_AND_APPEAL_2026-12 §7）：中性措辞 + 申诉入口；恢复时说明连接器与例行任务不会自动打开。
   account_suspended: accountSuspended,
   account_restored: accountRestored,
+  // 代为导出（12-13，运营台正式版 §4.2）：停用中的人来信申请导出，链接只经这封信到账号邮箱。
+  data_export_ready: dataExportReady,
 };
 
 export const TEMPLATE_NAMES = Object.keys(TEMPLATES);

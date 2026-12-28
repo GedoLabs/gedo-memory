@@ -54,7 +54,7 @@ const LEVEL_KEYS = ['needs_care', 'sprouting', 'growing', 'thriving', 'blooming'
 // 输出语言由 outputLanguageDirective 控制，前端展示走 i18n。
 const DIM_LABELS_ZH = {
   health: '健康', career: '事业', family: '家庭', finance: '财务',
-  growth: '成长', social: '社交', hobby: '兴趣', self_realization: '自我',
+  growth: '学习', social: '社交', hobby: '兴趣', self_realization: '自我',
 };
 const LEVEL_TABLE_ZH = [
   'needs_care 待浇灌 [0,2)：这一维长期少有投入或明显承压，值得优先照看',

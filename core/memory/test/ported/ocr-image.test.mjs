@@ -75,6 +75,8 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 7)]);
 const GIF = Buffer.concat([Buffer.from('GIF89a', 'latin1'), Buffer.alloc(64, 7)]);
 const WEBP = Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.alloc(4, 0), Buffer.from('WEBP', 'latin1'), Buffer.alloc(64, 7)]);
+/** iPhone 相册原样的 HEIC：前 4 字节是盒子长度，后面 ftyp + 牌子。 */
+const HEIC = Buffer.concat([Buffer.from([0, 0, 0, 0x24]), Buffer.from('ftypheic', 'latin1'), Buffer.alloc(64, 7)]);
 
 beforeEach(() => { ocrReplies.length = 0; runTaskCalls.length = 0; });
 afterAll(() => {
@@ -120,6 +122,31 @@ describe('T5 解析层：图片走注入的 OCR，且不被 utf8 兜底吞掉', 
   it('OCR 认不出文字 → OCR_EMPTY（不是静默产出空文档）', async () => {
     await expect(parseSourceInput({ buffer: JPEG, type: 'file', filename: 'blank.jpg', ocr: async () => '   ' }))
       .rejects.toThrowError(expect.objectContaining({ code: 'OCR_EMPTY' }));
+  });
+
+  it('读不了的图片（HEIC、TIFF、BMP、AVIF）→ UNSUPPORTED_IMAGE，**不许**当乱码文档收下，也不去调模型', async () => {
+    const tiff = Buffer.concat([Buffer.from([0x49, 0x49, 0x2a, 0x00]), Buffer.alloc(64, 7)]);
+    const bmp = Buffer.alloc(80, 7); bmp.write('BM', 0, 'latin1'); bmp.writeUInt32LE(bmp.length, 2);
+    const avif = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypavif', 'latin1'), Buffer.alloc(64, 7)]);
+    const cases = [
+      { buffer: HEIC, filename: 'IMG_2031.HEIC', mime: 'image/heic' },
+      { buffer: HEIC, filename: 'IMG_2031.jpg', mime: 'image/jpeg' },              // 改了名的 HEIC：文件头说了算
+      { buffer: HEIC }, { buffer: tiff }, { buffer: bmp }, { buffer: avif },
+      { buffer: Buffer.alloc(64, 3), filename: 'a.heif' },                         // 头认不出，看扩展名
+      { buffer: Buffer.alloc(64, 3), mime: 'image/x-adobe-dng' },                  // 再不行看 mime
+    ];
+    let asked = 0;
+    for (const c of cases) {
+      await expect(parseSourceInput({ type: 'file', ...c, ocr: async () => { asked += 1; return '不该走到'; } }), JSON.stringify([c.filename, c.mime]))
+        .rejects.toThrowError(expect.objectContaining({ code: 'UNSUPPORTED_IMAGE' }));
+    }
+    expect(asked).toBe(0);
+  });
+
+  it('不误伤：「BMW 保养记录」是文字，SVG 是文字写的，读得了的图片写错扩展名照样读', async () => {
+    expect((await parseSourceInput({ buffer: Buffer.from('BMW 保养记录：十二月换了机油和滤芯，下次三月。', 'utf8'), type: 'file', filename: 'car.txt' })).text).toContain('保养记录');
+    expect((await parseSourceInput({ buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>站点图</text></svg>', 'utf8'), type: 'file', filename: 'map.svg', mime: 'image/svg+xml' })).text).toContain('站点图');
+    expect((await parseSourceInput({ buffer: PNG, type: 'file', filename: 'scan.heic', mime: 'image/heic', ocr: async () => '读出来的字' })).text).toBe('读出来的字');
   });
 
   it('普通文档不受影响：图片分支不误伤纯文本 / JSON', async () => {
@@ -212,6 +239,36 @@ describe('T5 管线端到端', () => {
     expect(meta.stats.chunk_count).toBeGreaterThan(0);
     expect(SourceStore.readText(userId, src.id)).toContain('扫描件里的文字内容');
     expect(runTaskCalls[0].taskId).toBe('memory.import.ocr');
+  });
+
+  it('拍的照片没有文件名：拿读出来的头一行当名字；页码这种不成话的跳过', async () => {
+    const userId = uid('photo');
+    const col = CollectionStore.createCollection(userId, { name: 'kb' });
+    const add = async (title, reply, id) => {
+      const src = SourceStore.createSource(userId, {
+        type: 'file', title, origin: { filename: title, mime: 'image/jpeg' }, collection_id: col.id, purposes: { extract: false },
+      }, Buffer.concat([JPEG, Buffer.from(id, 'latin1')]));
+      ocrReplies.push(reply);
+      await runSourceIngest({ id: `job-${id}`, user_id: userId, source_id: src.id }, { isCanceled: () => false });
+      return SourceStore.getSource(userId, src.id);
+    };
+    expect((await add(null, '12\n  第三章\t留白的用法  \n留白不是空着，是让人先看见要紧的那一样。', 'p1')).title).toBe('第三章 留白的用法');
+    expect((await add('IMG_2031.jpg', '第三章 留白的用法\n正文。', 'p2')).title).toBe('IMG_2031.jpg');   // 有名字的照旧
+    // 证件照：判成 sensitive，上面的字只留在正文里
+    const card = await add(null, '姓名 张三\n公民身份号码 11010519491231002X\n住址 某市某区某路 1 号', 'p3');
+    expect(card.privacy_level).toBe('sensitive');
+    expect(card.title).toBeNull();
+  });
+
+  it('HEIC 送上来：判成失败、说得出是格式不对，不留一份乱码', async () => {
+    const userId = uid('heic');
+    const src = SourceStore.createSource(userId, { type: 'file', title: 'IMG_2031.HEIC', origin: { filename: 'IMG_2031.HEIC', mime: 'image/heic' }, purposes: { extract: true } }, HEIC);
+    await runSourceIngest({ id: 'job-heic', user_id: userId, source_id: src.id }, { isCanceled: () => false }).catch(() => {});
+    const meta = SourceStore.getSource(userId, src.id);
+    expect(meta.status).toBe('failed');
+    expect(meta.error.code).toBe('UNSUPPORTED_IMAGE');
+    expect(SourceStore.readText(userId, src.id) || '').toBe('');
+    expect(runTaskCalls).toHaveLength(0);
   });
 
   it('OCR 超速率时来源停在 queued + throttled，**不是** failed（限速 ≠ 限量）', async () => { // 待修（适配器）：假端口 metering.recordUsage 存的是驼峰 opts（llmCalls），没有旧用量行的 llm_calls / billing_period / credits_deducted，块预算数出 0

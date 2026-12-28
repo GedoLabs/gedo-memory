@@ -21,7 +21,7 @@
 import * as SessionIngest from '../../services/session-ingest.service.mjs';
 import { principalOfRequest, connectionOf } from '../../services/memory-access.service.mjs';
 import * as RateBuckets from '../../mcp/rate-buckets.mjs';
-import { searchMemories, readOwnSession } from '../../mcp/memory-reads.mjs';
+import { searchMemories, readOwnSession, titlesFor } from '../../mcp/memory-reads.mjs';
 import { MEMORY_CONTRACT_VERSION } from '../../mcp/memory-mcp-server.mjs';
 import { ensureVaultSession } from '../../http/vault-session.mjs';
 
@@ -154,7 +154,8 @@ export function createRoutes(ctx) {
         const c = connectionOfRequest(req, res, user);
         if (!c) return;
         const limit = Number(u.searchParams.get('limit')) || 50;
-        return sendJson(res, 200, { items: SessionIngest.listSessions(user.id, { sourceKey: c.conn.key, limit }) }, corsHeaders());
+        const titleOf = titlesFor(user.id);
+        return sendJson(res, 200, { items: SessionIngest.listSessions(user.id, { sourceKey: c.conn.key, limit }).map((r) => ({ ...r, title: titleOf(r.title) })) }, corsHeaders());
       },
     },
     {
@@ -164,7 +165,7 @@ export function createRoutes(ctx) {
         if (!c) return;
         const row = SessionIngest.findOwnSession(user.id, c.conn.key, params.id);
         if (!row) return sendJson(res, 404, { error: 'not_found' }, corsHeaders());
-        return sendJson(res, 200, row, corsHeaders());
+        return sendJson(res, 200, { ...row, title: titlesFor(user.id)(row.title) }, corsHeaders());
       },
     },
     {

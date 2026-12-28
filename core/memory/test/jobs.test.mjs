@@ -22,13 +22,14 @@ describe('后台任务', () => {
     const jobs = createJobs(t.host);
     expect(() => assertJobs(jobs)).not.toThrow();
     expect(jobs.map((j) => j.name)).toEqual([
-      'memory.nightly', 'memory.weekly', 'memory.quarterly', 'memory.import_janitor', 'memory.share_tag_sweep', 'memory.reason_sweep', 'memory.source_ingest',
+      'memory.nightly', 'memory.weekly', 'memory.quarterly', 'memory.portrait', 'memory.import_janitor', 'memory.share_tag_sweep', 'memory.reason_sweep', 'memory.source_ingest',
       'memory.boot.session_batches', 'memory.boot.stranded_sources', 'memory.boot.entity_summaries', 'memory.boot.embed_backlog',
     ]);
     const j = byName(jobs);
     expect(j['memory.nightly'].schedule).toBe('0 3 * * *');
     expect(j['memory.weekly'].schedule).toBe('0 4 * * 1');
     expect(j['memory.quarterly'].schedule).toBe('0 5 1 1,4,7,10 *');
+    expect(j['memory.portrait'].schedule).toBe('20 * * * *');
     expect(j['memory.import_janitor'].schedule).toBe('30 3 * * *');
     expect(j['memory.share_tag_sweep'].schedule).toBe('*/15 * * * *');
     expect(j['memory.reason_sweep'].schedule).toBe('*/15 * * * *');

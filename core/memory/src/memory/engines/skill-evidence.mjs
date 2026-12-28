@@ -165,11 +165,11 @@ export function pickSemanticHits(scored) {
 const LABEL_VEC_CACHE_MAX = 2000;
 const _labelVecs = new Map();
 
-async function labelVectors(model, labels) {
+async function labelVectors(model, labels, owner = null) {
   const keyOf = (l) => `${model}\n${l}`;
   const missing = labels.filter((l) => !_labelVecs.has(keyOf(l)));
   if (missing.length) {
-    const vecs = await embedQueryBatch(missing);
+    const vecs = await embedQueryBatch(missing, { owner });   // 成本记在这一轮替谁算的那个人名下（缓存跨用户：先遇到的人付）
     missing.forEach((l, i) => { if (vecs[i]) _labelVecs.set(keyOf(l), vecs[i]); });
     while (_labelVecs.size > LABEL_VEC_CACHE_MAX) _labelVecs.delete(_labelVecs.keys().next().value);
   }
@@ -202,7 +202,7 @@ export async function semanticSkillHits(userId, labels, { population = 1000, bud
   if (!uniq.length) return new Map();
 
   const run = async () => {
-    const vecs = await labelVectors(model, uniq);
+    const vecs = await labelVectors(model, uniq, userId);
     if (!vecs.some(Boolean)) return null;   // 嵌入服务没起来：一个都没嵌出来
     const store = getMemoryStore();
     const topK = Math.max(50, population);

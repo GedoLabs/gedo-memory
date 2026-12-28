@@ -18,7 +18,7 @@ const DIM_LABELS = {
   career: 'Career',
   family: 'Family',
   finance: 'Finance',
-  growth: 'Growth & Learning',
+  growth: 'Learning',
   social: 'Social',
   hobby: 'Hobbies',
   self_realization: 'Self-realization',

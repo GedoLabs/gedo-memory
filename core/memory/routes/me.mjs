@@ -20,10 +20,12 @@ import { deleteEpisodeWithHistory, captureMemory } from '../src/memory/capture.m
 import { langOf } from '../src/memory/engines/i18n.mjs';
 import * as EntitySummary from '../src/memory/entity-summary.service.mjs';
 // 11-16：这一行此前被误插进了文件头的注释里（11-15 搬图鉴卡用处那条路由时），GET /v1/me/entities/:id/usage 一调就 ReferenceError → 500；金样回放抓到
-import { entityUsage } from '../src/memory/entity-usage.mjs';
+import { entityUsage, episodesOfCard, withMentions } from '../src/memory/entity-usage.mjs';
 import { episodeHistory } from '../src/memory/episode-history.mjs';
+import { countEpisodes, decodeEpisodeCursor, pageEpisodes } from '../src/memory/episode-page.mjs';
 import { relativeTimesFor } from '../src/memory/asks.service.mjs';
 import { FORGET_KIND, forgetUndoable } from '../src/memory/forget-request.mjs';
+import { keptForOwner } from '../src/memory/kept-people.mjs';
 import { forget } from '../src/memory/forgotten.mjs';
 import { gedoChanges } from '../src/memory/gedo-changes.mjs';
 import { bandOf, approveCaptureWithEdits, processCaptureDecisions, undoCaptureMaterialised, undoCapturesBatch } from '../src/memory/inbox.service.mjs';
@@ -56,6 +58,10 @@ function worldRetraceReconcile(userId) {
 /** 路由块的顺序与旧文件相同。@param {import('./context.mjs').RouteContext} ctx */
 export function createMeRoutes(ctx) {
   const { store, billing, sendJson, corsHeaders, readJsonBody, sendInternalError, MemoryFileService } = ctx;
+  // 图鉴卡出门带着「提到它的记忆有几条」，和卡下面「相关记忆」列的是同一份（entity-usage.mjs）；本人看，不让 AI 提起的也算
+  const episodesInView = (userId) => MemoryFileService.listEpisodes(userId, { limit: 100000, includeExcluded: true });
+  const cardsForClient = (userId, cards) => withMentions(cards, episodesInView(userId));
+  const cardForClient = (userId, card) => cardsForClient(userId, [card])[0];
   return [
   {
     // ── Proactive captures (对话主动捕获的记忆/待办候选) ────────────────────
@@ -172,17 +178,30 @@ export function createMeRoutes(ctx) {
       const dimension = u.searchParams.get('dimension') || undefined; // 生活领域筛选
       const sourceId = u.searchParams.get('source_id') || undefined;  // 来源库：按导入来源过滤
       const origin = u.searchParams.get('origin') || undefined;       // 固定项：chat|manual|import
+      // 翻页（12-22，超过 1,000 条也要能翻到最早那一条）：第一页带 paged=1，之后带回包里的 next_cursor。
+      // 两个都不带时下面照旧，回包一个键都不多（旧客户端、金样）。
+      const rawCursor = u.searchParams.get('cursor');
+      const paged = !!rawCursor || u.searchParams.get('paged') === '1';
+      const cursor = rawCursor ? decodeEpisodeCursor(rawCursor) : null;
+      if (rawCursor && !cursor) return sendJson(res, 400, { error: 'bad_cursor' }, corsHeaders());
       // 浏览面看得到被取代的条目（信任面 V2 §4.3「失效不删除」）：AI 检索排除它们，
       // 但用户自己翻记忆时应该能看到「你曾经说过住北京，后来纠正为上海」——
       // 那正是纠正这件事留下的痕迹。
       const listed = MemoryFileService.listEpisodes(user.id, {
-        limit, includeExcluded, dimension, sourceId, origin, includeSuperseded: true,
+        limit: paged ? 100000 : limit, includeExcluded, dimension, sourceId, origin, includeSuperseded: true,
       });
       // 没写年份的「大二那年」按你认过的出生年 / 说过的入学年算出的那一段（MEMORY_UNDERSTANDING_LOOP §9「P3 续」）：
       // 现算、不写回碎片，只在算得出时落键；「让 Gedo 推测」关了不出。时间轴在碎片自己没有年份时按它排。
       let inferred = {};
       try { inferred = relativeTimesFor(user.id, { lang: u.searchParams.get('lang') }); } catch { inferred = {}; }
-      const items = listed.map((ep) => (inferred[ep.id] ? { ...ep, event_time_inferred: inferred[ep.id] } : ep));
+      const withInferred = (list) => list.map((ep) => (inferred[ep.id] ? { ...ep, event_time_inferred: inferred[ep.id] } : ep));
+      // 翻页那一路手上已经是整份：条数顺带数出来，不用再读一遍（口径同下面的 with_totals）
+      if (paged) {
+        const page = pageEpisodes(listed, { limit: Math.max(1, Math.trunc(limit)), cursor });
+        const { all, current } = countEpisodes(listed);
+        return sendJson(res, 200, { items: withInferred(page.items), next_cursor: page.next_cursor, totals: { all, current } }, corsHeaders());
+      }
+      const items = withInferred(listed);
       // 记忆首页只要「一共几条 + 最近几条」，不该为此拉整份清单（12-11 页面加载与切换性能，第 13 步）：
       // 带 with_totals=1 时多回一份条数——筛选口径和这份清单一样，只是不受 limit 截断；
       // all 是浏览面看得到的全部，current 不算已被取代的（首页「现在记着多少」用的那个数）。
@@ -191,8 +210,8 @@ export function createMeRoutes(ctx) {
         const every = MemoryFileService.listEpisodes(user.id, {
           limit: 100000, includeExcluded, dimension, sourceId, origin, includeSuperseded: true,
         });
-        const totals = { all: every.length, current: every.filter((ep) => ep.status !== 'superseded').length };
-        return sendJson(res, 200, { items, totals }, corsHeaders());
+        const { all, current } = countEpisodes(every);
+        return sendJson(res, 200, { items, totals: { all, current } }, corsHeaders());
       }
       return sendJson(res, 200, { items }, corsHeaders());
     },
@@ -294,7 +313,7 @@ export function createMeRoutes(ctx) {
         store.seedRelationshipsFromPcp(user.id, [...fromMap, ...fromKey]);
       } catch { /* non-fatal */ }
       const type = u.searchParams.get('type') || undefined;
-      return sendJson(res, 200, { items: store.listEntities(user.id, { type }) }, corsHeaders());
+      return sendJson(res, 200, { items: cardsForClient(user.id, store.listEntities(user.id, { type })) }, corsHeaders());
     },
   },
   {
@@ -307,7 +326,7 @@ export function createMeRoutes(ctx) {
       const { source: _clientSource, ...fields } = body;
       const created = store.upsertEntity(user.id, fields);
       EntitySummary.markDirty(user.id, created.id);
-      return sendJson(res, 200, created, corsHeaders());
+      return sendJson(res, 200, cardForClient(user.id, created), corsHeaders());
     },
   },
   {
@@ -320,7 +339,7 @@ export function createMeRoutes(ctx) {
       EntitySummary.markDirty(user.id, params.id);
       // 卡标了「不让 AI 碰」：来路里这张卡、提到这个人的节点都要从世界里撤
       if (fields.ai_excluded === true) worldRetraceReconcile(user.id);
-      return sendJson(res, 200, updated, corsHeaders());
+      return sendJson(res, 200, cardForClient(user.id, updated), corsHeaders());
     },
   },
   {
@@ -359,8 +378,21 @@ export function createMeRoutes(ctx) {
       if (!merged) return sendJson(res, 500, { error: 'merge_failed' }, corsHeaders());
       const relinked = MemoryFileService.replaceEntityIdInEpisodes(user.id, sourceId, targetId);
       try { MemoryFileService.replaceEntityIdInPeriods(user.id, sourceId, targetId); } catch (e) { console.warn('[entities] period relink failed:', e?.message || e); } // G16：伴侣、同住时期点名的卡
+      worldRetraceReconcile(user.id); // 「不给这些人」跟到并进去的那张上了：来路里提到这个人的要从世界里撤
       EntitySummary.markDirty(user.id, targetId); // 合并改变素材（store 已清 hash）
-      return sendJson(res, 200, { entity: merged, relinked_episodes: relinked }, corsHeaders());
+      return sendJson(res, 200, { entity: cardForClient(user.id, merged), relinked_episodes: relinked }, corsHeaders());
+    },
+  },
+  {
+    // 「对 AI 隐藏」的人删了卡、改成别的卡以后接着不给（memory/kept-people.mjs）：看名单，放开一位。卡还在的不在这张名单上。
+    method: 'GET', path: '/v1/me/hidden-people',
+    handler: (req, res, { user }) => sendJson(res, 200, { items: keptForOwner(store.listKeptPeople(user.id), store.listEntities(user.id)) }, corsHeaders()),
+  },
+  {
+    method: 'DELETE', path: '/v1/me/hidden-people/:id',
+    handler: (req, res, { params, user }) => {
+      const ok = store.releaseKeptPerson(user.id, params.id);
+      return sendJson(res, ok ? 200 : 404, ok ? { ok } : { error: 'not_found' }, corsHeaders());
     },
   },
   {
@@ -383,19 +415,20 @@ export function createMeRoutes(ctx) {
       const updated = await EntitySummary.generateFor(user.id, entity.id, { force: true });
       if (!updated) return sendJson(res, 503, { error: 'llm_unavailable' }, corsHeaders());
       if (updated.ai_summary_meta?.status === 'failed') {
-        return sendJson(res, 502, { error: 'generate_failed', entity: updated }, corsHeaders());
+        return sendJson(res, 502, { error: 'generate_failed', entity: cardForClient(user.id, updated) }, corsHeaders());
       }
-      return sendJson(res, 200, updated, corsHeaders());
+      return sendJson(res, 200, cardForClient(user.id, updated), corsHeaders());
     },
   },
   {
     // 这张卡来自哪儿、最近用在了哪几次对话（图鉴列表展开后的两行；见 memory/entity-usage.mjs）。
     method: 'GET', path: '/v1/me/entities/:id/usage',
     handler: (req, res, { params, user }) => {
-      if (!store.getEntity(user.id, params.id)) return sendJson(res, 404, { error: 'not_found' }, corsHeaders());
+      const card = store.getEntity(user.id, params.id);
+      if (!card) return sendJson(res, 404, { error: 'not_found' }, corsHeaders());
       const usage = entityUsage({
-        entityId: params.id,
-        episodes: MemoryFileService.listEpisodes(user.id, { limit: 500, includeExcluded: true }),
+        card,
+        episodes: episodesInView(user.id),
         conversations: store.listConversations(user.id, { archived: 'all' }),
         messagesOf: (id) => store.getConversationMessages(id),
       });
@@ -407,9 +440,7 @@ export function createMeRoutes(ctx) {
     method: 'GET', path: '/v1/me/entities/:id/episodes',
     handler: (req, res, { u, params, user }) => {
       const limit = Math.min(Number(u.searchParams.get('limit')) || 50, 200);
-      const items = MemoryFileService.listEpisodes(user.id, { limit: 500, includeExcluded: true })
-        .filter((ep) => Array.isArray(ep.entity_ids) && ep.entity_ids.includes(params.id))
-        .slice(0, limit);
+      const items = episodesOfCard(store.getEntity(user.id, params.id) ?? { id: params.id }, episodesInView(user.id)).slice(0, limit);
       return sendJson(res, 200, { items }, corsHeaders());
     },
   },
@@ -656,11 +687,13 @@ export function createMeRoutes(ctx) {
         if (cur.ai_excluded) carry.ai_excluded = true;
         if (cur.persona_audience) carry.persona_audience = cur.persona_audience;
         const saved = Object.keys(carry).length ? MemoryFileService.setEpisodeFlag(user.id, fresh.id, carry, { actor: 'user' }) : null;
-        return sendJson(res, 200, saved || fresh, corsHeaders());
+        // 对外面的 AI 关上的，写「被取代」那一下新版本已经接着关了；上面拿着的 fresh 是关上之前的样子，回给客户端的补上
+        return sendJson(res, 200, saved || (cur.outside_ai_excluded === true ? { ...fresh, outside_ai_excluded: true } : fresh), corsHeaders());
       }
 
       const patch = {};
       if ('ai_excluded' in body) patch.ai_excluded = !!body.ai_excluded;       // AI 可见/排除
+      if ('outside_ai_excluded' in body) patch.outside_ai_excluded = !!body.outside_ai_excluded; // 只对外面的 AI 关上：智伴照样能用（closed-outside.mjs）
       // 降权/恢复：只收 0–1 之间的数。以前 Number() 硬转——'abc' 静默不改却回 200，null / '' 变成 0（悄悄降权），true 变成 1（12-08 回归 F9）
       if ('impact_score' in body) {
         const v = body.impact_score;

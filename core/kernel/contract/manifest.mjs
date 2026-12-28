@@ -68,7 +68,7 @@ export function assertManifest(m) {
 
 /**
  * 校验一组 manifest 放在一起是否成立：名字不重、事件名只有一个发布者、每个集合只有一个 owner、
- * 订阅的事件有人发、deps 无环。返回 { byName, eventOwner, collectionOwner }。
+ * 订阅的事件有人发（内核自己发的 kernel.* 不在哪份 manifest 里，谁都能订）、deps 无环。返回 { byName, eventOwner, collectionOwner }。
  */
 export function assertManifestSet(list) {
   const byName = new Map();
@@ -89,7 +89,7 @@ export function assertManifestSet(list) {
   }
   for (const m of list) {
     for (const d of m.deps ?? []) if (!byName.has(d)) throw new Error(`manifest ${m.name}: dep "${d}" is not in this set`);
-    for (const e of m.subscribes ?? []) if (!eventOwner.has(e)) throw new Error(`manifest ${m.name}: subscribes "${e}" but nobody publishes it`);
+    for (const e of m.subscribes ?? []) if (!eventOwner.has(e) && !e.startsWith('kernel.')) throw new Error(`manifest ${m.name}: subscribes "${e}" but nobody publishes it`);
   }
   // deps 无环（层序已保证向下，这里再守一遍，同层点名对也不许成环）
   const state = new Map();

@@ -44,8 +44,9 @@ export async function getEnrichedTreeSnapshot(userId, { force = false } = {}) {
   // 情节层：发给模型的最近 30 条不含「AI 不可见」与已被改正的旧版本，暂停记忆时为空。
   const memories = recentOwnEpisodes(userId, { limit: 30 });
   const goals = store.listGoals ? store.listGoals(userId) : [];
-  const tasks = store.listTodayTasks ? store.listTodayTasks(userId) : [];
-  const completedTasks = (tasks || []).filter(t => t.status === 'done');
+  const tasks = (store.listTodayTasks ? store.listTodayTasks(userId) : []) || [];
+  const doneToday = tasks.filter(t => t.status === 'done').length;
+  const leftToday = tasks.filter(t => t.status !== 'done' && !t.awaiting).length;
 
   // Output language follows the account (was missing here, unlike every other
   // narrative generator — so roots/branches/fruits/summary leaked Chinese to en/ja).
@@ -68,7 +69,7 @@ export async function getEnrichedTreeSnapshot(userId, { force = false } = {}) {
         memories.slice(0, 20).map(m => `- [${m.type}] ${m.content_raw?.slice(0, 120) || ''}`).join('\n') +
         `\n\n用户目标（${goals.length} 个，活跃 ${goals.filter(g => g.status === 'active').length}）：\n` +
         goals.slice(0, 10).map(g => `- [${g.status}] ${g.title}`).join('\n') +
-        `\n\n最近完成的任务：${completedTasks.length} 条；待办：${(tasks || []).length - completedTasks.length} 条。\n\n` +
+        `\n\n今天做完的待办：${doneToday} 件；今天还剩：${leftToday} 件。\n\n` +
         `请用 JSON 输出 roots/branches/fruits/summary。`,
     },
   ];

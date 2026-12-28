@@ -23,11 +23,12 @@ const API_BASE = 'https://api.openai.com/v1';
  * sunburst 是精修档（编辑精度优先，更慢）。本管线正好是两种活：
  *   · hero 立绘 = 一次成图，用户在等 → flare
  *   · 各状态与方形头像 = 以 hero 为参考图做编辑、要的是**角色一致性** → sunburst
+ * 2026-12-22 升到 2.6：同价、同两个接口，生成 7.9s、编辑 15.8s，各真打过一张（medium），参数照旧收。下面这句实测与 IMAGE_COST_USD 的 token 数仍是 2.5 上量的。
  * 实测两者都吃我们既有的整套参数（moderation:'low' / webp / output_compression /
  * quality / 1024x1536），一个字没改。生成 13.5s、编辑 19.8s。
  */
-export const IMAGE_MODEL_GENERATE = 'gpt-image-2.5-flare';
-export const IMAGE_MODEL_EDIT = 'gpt-image-2.5-sunburst';
+export const IMAGE_MODEL_GENERATE = 'gpt-image-2.6-flare';
+export const IMAGE_MODEL_EDIT = 'gpt-image-2.6-sunburst';
 
 /**
  * 单张成本估算（美元）。进 recordUsage 的 estimatedCostUsd → 成本桶自动折算扣点

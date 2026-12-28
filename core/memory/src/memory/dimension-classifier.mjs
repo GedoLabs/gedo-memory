@@ -46,4 +46,16 @@ export function classifyDimensions(text, tags = []) {
   return scored.slice(0, 2).map(([d]) => d);
 }
 
-export default { DIMENSION_KEYWORDS, classifyDimensions };
+/**
+ * 记一条时归到哪几面：选了的照选的；没选的按字眼归，并在变更流水里记下是这么归的（changeMeta.filed）——
+ * 「Gedo 动过的」才说得出这一面不是你选的、当时看到了哪几个字。
+ * @param {string[]} [given]
+ * @returns {{ dimensions: string[], changeMeta?: { filed: string[] } }}
+ */
+export function dimensionsFor(given, text, tags) {
+  if (Array.isArray(given) && given.length) return { dimensions: given };
+  const filed = classifyDimensions(text, tags);
+  return { dimensions: filed, ...(filed.length ? { changeMeta: { filed } } : {}) };
+}
+
+export default { DIMENSION_KEYWORDS, classifyDimensions, dimensionsFor };

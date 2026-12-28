@@ -59,9 +59,9 @@ test('sendFeedbackReward：没有邮箱直接 skipped（不碰 store、不渲染
   assert.deepEqual(await svc.sendFeedbackReward(null, {}), { ok: false, skipped: true, reason: 'no_email' });
 });
 
-test('公开面形状：19 个 send*（12-04 加 sendAccountSuspended / sendAccountRestored；12-02 加 sendInboundForm） + 2 个退订 token，全是函数', () => {
+test('公开面形状：20 个 send*（12-13 加 sendDataExportReady；12-04 加 sendAccountSuspended / sendAccountRestored；12-02 加 sendInboundForm） + 2 个退订 token，全是函数', () => {
   const names = Object.keys(svc).sort();
-  assert.equal(names.filter((n) => n.startsWith('send')).length, 19);
+  assert.equal(names.filter((n) => n.startsWith('send')).length, 20);
   assert.ok(names.includes('unsubscribeToken') && names.includes('verifyUnsubscribeToken'));
   for (const n of names) assert.equal(typeof svc[n], 'function', n);
 });

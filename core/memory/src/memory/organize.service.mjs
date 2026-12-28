@@ -36,6 +36,7 @@ import { isNearDuplicate, factValuesConflict } from '../lib/dedup.mjs';
 import { isMemoryPaused } from './context-builder.mjs';
 import { listEpisodes, setEpisodeFlag } from './memory-file.service.mjs';
 import { recordChange } from './change-log.mjs';
+import { isClosedOutside } from './closed-outside.mjs';
 import { tierSweepEnabled, coldArchiveDays } from './tier-maintenance.mjs';
 import { dedupMode } from './capture.mjs';
 import * as Metrics from '../lib/metrics.mjs';
@@ -334,6 +335,8 @@ export function applyOrganize(userId, capture, { actor = 'user' } = {}) {
       keep_supersedes: keep.supersedes || [],
       drop_expired_at: drops[0].expired_at || null,
       drops_prev: drops.map((d) => ({ id: d.id, status: d.status || 'active', expired_at: d.expired_at || null })),
+      // 并进来的里有对外面的 AI 关上的，留下的那条跟着关（setEpisodeFlag）；撤销时照这一格还回去
+      ...(!isClosedOutside(keep) && drops.some(isClosedOutside) ? { keep_closed_by_merge: true } : {}),
     };
     setEpisodeFlag(userId, keep.id, {
       evidence: drops.reduce((ev, d) => mergeEvidence(ev, d.evidence), keep.evidence || []),
@@ -379,6 +382,8 @@ export function undoOrganize(userId, capture) {
         expired_at: b ? b.expired_at : (prev.drop_expired_at ?? null),
       }, meta);
     }
+    // 放在最后：那几条已经各回各的，不会跟着一起打开
+    if (keep && prev.keep_closed_by_merge) setEpisodeFlag(userId, keep.id, { outside_ai_excluded: false }, meta);
     return;
   }
 

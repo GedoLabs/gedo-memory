@@ -23,6 +23,7 @@
 // 文件轨读写经密封垫片（lib/vault-fs.mjs，与 node:fs 同签名；不在登记表里的路径原样透传）
 import fs from '../lib/vault-fs.mjs';
 import { isVaultLockedError } from '../lib/vault.mjs';
+import { isSealedPlaceholder } from '../lib/vault-codec.mjs';
 import path from 'node:path';
 import { writeFileAtomic, writeJsonAtomic } from '../lib/vault-fs.mjs';
 import { randomId, nowIso } from '../lib/crypto.mjs';
@@ -57,6 +58,8 @@ import { getSlotFillStatus } from './core-slots.mjs';
 import { PREFERENCE_KEYS, pickLifePreferences } from './life-preferences.mjs';
 import { deriveTrust } from './trust.mjs';
 import { recordChange, actorOfOrigin, loggedFlagFields } from './change-log.mjs';
+import { CLOSED_ROW, isClosedOutside, closedVersionsOf } from './closed-outside.mjs';
+import { PERIOD_PEOPLE_KINDS, keepHiddenPeople } from './hidden-people.mjs';
 import { slotFillSet, noteSlotFills } from './slot-fills.mjs';
 import { dataPath } from '../lib/data-dir.mjs';
 import { EPISODE_AUDIENCES } from '../lib/persona-policy.mjs';
@@ -210,6 +213,7 @@ function _updateProfile(userId, patch, { basicsGrade = 'self_written' } = {}) {
           ...data,
         };
       }
+      keepOwnSkills(profile);
     }
     if (patch.semantic_memory.cross_dimension_patterns) {
       profile.semantic_memory.cross_dimension_patterns = patch.semantic_memory.cross_dimension_patterns;
@@ -242,6 +246,20 @@ function _updateProfile(userId, patch, { basicsGrade = 'self_written' } = {}) {
 
   profile.updated_at = nowIso();
   writeJson(profilePath(userId), profile);
+  return profile;
+}
+
+// ── 「会的」里你自己说过的──────────────
+// semantic_memory.own_skills：[{ label, dimension, at }]，dimension 是你放它的那一面，null＝你说不算。
+// 夜里整理会把某一面的 skills 整列换掉，每次写完照这份放回去；模型交回来的画像改不到它（_updateProfile 不收这个键）。
+export const skillKey = (label) => String(label ?? '').trim().toLowerCase();
+export function keepOwnSkills(profile) {
+  const sm = profile?.semantic_memory;
+  const own = Array.isArray(sm?.own_skills) ? sm.own_skills : [];
+  if (!own.length || !sm.dimensions) return profile;
+  const said = new Set(own.map((s) => skillKey(s.label)));
+  for (const d of Object.values(sm.dimensions)) if (Array.isArray(d?.skills)) d.skills = d.skills.filter((s) => !said.has(skillKey(s)));
+  for (const { label, dimension } of own) if (sm.dimensions[dimension]) (sm.dimensions[dimension].skills ??= []).push(label);
   return profile;
 }
 
@@ -341,7 +359,7 @@ export const PERIOD_FORMS = ['regular', 'fixed_term', 'dispatch', 'self_employed
  * 点得出是哪几个人的时期：伴侣、同住。
  * entity_ids＝这段时期里的那几张人物卡（最多 10 张）；别的种类不收，时期改成别的种类时一并去掉。
  */
-export const PERIOD_PEOPLE_KINDS = ['partner', 'cohabit'];
+export { PERIOD_PEOPLE_KINDS };
 const PERIOD_PEOPLE_MAX = 10;
 function periodTime(t) {
   if (t === null || t === undefined || t === '') return null;
@@ -392,7 +410,7 @@ function lifeOf(profile) {
   return life;
 }
 /** 同 kind 不重叠：按开始排，还开着的那段结束在下一段开始那年。 */
-function closeOverlaps(periods) {
+export function closeOverlaps(periods) {
   for (const kind of PERIOD_KINDS) {
     const same = periods.filter((p) => p.kind === kind).sort((a, b) => a.start.value.localeCompare(b.start.value));
     for (let i = 0; i < same.length - 1; i++) {
@@ -551,6 +569,12 @@ function normalizeDecision(input = {}, prev = null) {
       .slice(0, DECISION_LEADS_MAX);
   }
   if (has('episode_ids') || !prev) out.episode_ids = [...new Set((Array.isArray(input.episode_ids) ? input.episode_ids : []).map((x) => clip(String(x), 80)).filter(Boolean))].slice(0, 10);
+  // 回看日期（12-23，成长定位第 3 批）：到这一天回头看这个决定。给了才落键（历史行不变），空＝不回看
+  if (has('review_at')) {
+    const day = String(input.review_at || '');
+    const t = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN;
+    if (Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === day) out.review_at = day; else delete out.review_at;
+  }
   if (!prev) out.source = DECISION_SOURCES.includes(input.source) ? input.source : 'user';
   return out;
 }
@@ -563,7 +587,8 @@ export function listDecisions(userId) {
   const key = (d) => String(d.decided_at?.value || d.created_at || '');
   return { decisions: [...list].sort((a, b) => key(b).localeCompare(key(a))) };
 }
-export function saveDecision(userId, input, { id = null } = {}) {
+/** from_finding＝{ key, kind }：从简报哪条发现记下来的（只有服务端能给，路由的请求体里带了也不收），只在新建时写。 */
+export function saveDecision(userId, input, { id = null, from_finding = null } = {}) {
   const profile = getProfile(userId);
   const life = lifeOf(profile);
   if (!Array.isArray(life.decisions)) life.decisions = [];
@@ -575,7 +600,11 @@ export function saveDecision(userId, input, { id = null } = {}) {
     saved = { ...normalizeDecision(input, life.decisions[i]), updated_at: at };
     life.decisions[i] = saved;
   } else {
-    saved = { id: `dec_${randomId()}`, ...normalizeDecision(input), created_at: at, updated_at: at };
+    saved = {
+      id: `dec_${randomId()}`, ...normalizeDecision(input),
+      ...(from_finding?.key ? { from_finding: { key: clip(String(from_finding.key), 200), kind: clip(String(from_finding.kind || ''), 60) } } : {}),
+      created_at: at, updated_at: at,
+    };
     life.decisions.push(saved);
   }
   profile.updated_at = at;
@@ -604,9 +633,9 @@ export function detectLifeConflicts(userId) {
     .map((c) => ({ key: c.key, kind: c.kind, similarity: c.similarity, a: side(c.a), b: side(c.b) }));
   return { conflicts };
 }
-/** keep: 'a' | 'b' 把另一条的时间对齐过去；'both' 两件不同的事。三种都记下这一对，不再问。 */
+/** keep: 'a' | 'b' 把另一条的时间对齐过去；'both' 两件不同的事。三种都记下这一对，不再问；null＝收回刚才的回答，这一对重新问（改过的时间由那一端自己放回去）。 */
 export function resolveLifeConflict(userId, { a, b, keep } = {}) {
-  if (!a || !b || !['a', 'b', 'both'].includes(keep)) throw new Error('bad_resolution');
+  if (!a || !b || !['a', 'b', 'both', null].includes(keep)) throw new Error('bad_resolution');
   const eps = listEpisodes(userId, { limit: 100000, includeExcluded: true });
   const A = eps.find((e) => e.id === a); const B = eps.find((e) => e.id === b);
   if (!A || !B) return null;
@@ -616,7 +645,8 @@ export function resolveLifeConflict(userId, { a, b, keep } = {}) {
   const life = lifeOf(profile);
   if (!Array.isArray(life.dismissed_conflicts)) life.dismissed_conflicts = [];
   const k = lifeConflictKey(A.id, B.id);
-  if (!life.dismissed_conflicts.includes(k)) life.dismissed_conflicts.push(k);
+  if (keep === null) life.dismissed_conflicts = life.dismissed_conflicts.filter((x) => x !== k);
+  else if (!life.dismissed_conflicts.includes(k)) life.dismissed_conflicts.push(k);
   life.dismissed_conflicts = life.dismissed_conflicts.slice(-500);
   profile.updated_at = nowIso();
   writeJson(profilePath(userId), profile);
@@ -715,11 +745,12 @@ export function undoBackfill(userId, runId) {
   for (const it of run.items) {
     const ep = eps.get(it.id);
     if (run.kind === 'annotations') {
-      // 存量元数据回填（性质 / 主语 / 地点）：还是这批补的那个才清；你后来自己改过的不动
+      // 存量元数据回填（性质 / 主语 / 地点 / 时间）：还是这批补的那个才清；你后来自己改过的不动
       const clear = {};
       if (it.nature && ep?.nature === it.nature) clear.nature = null;
       if (it.subject && ep?.subject?.name === it.subject) clear.subject = null;
       if (it.place && ep?.place?.name === it.place) clear.place = null;
+      if (it.when && ep?.event_time?.guessed === true && ep.event_time.value === it.when) clear.event_time = null;
       if (Object.keys(clear).length) {
         setEpisodeFlag(userId, it.id, clear, { actor: 'user', op: 'organize_undo', runId });
         undone++;
@@ -1009,7 +1040,7 @@ export function addEpisode(userId, {
   recordChange(userId, {
     op: 'create', episodeId: episode.id,
     actor: changeMeta?.actor || actorOfOrigin(writeOrigin),
-    origin: writeOrigin, supersedes: episode.supersedes, runId: changeMeta?.runId,
+    origin: writeOrigin, supersedes: episode.supersedes, runId: changeMeta?.runId, filed: changeMeta?.filed,
     // 活跃账（AVATAR_WORLD_PRD §10.14.3）夜里只读流水：指纹与三个枚举在这里记下，不记正文
     fingerprint: episode.fingerprint, authority: episode.authority, status: episode.status,
     fictional: episode.source === 'world' || (episode.tags || []).some((t) => FICTIONAL_TAGS.includes(t)),
@@ -1045,8 +1076,13 @@ function matchesOrigin(ep, origin) {
  *   tiers     只要这些层（'core' | 'active' | 'cold'）；历史行没有 tier 字段 → 读作 active
  *   statuses  只要这些状态；比的是**投影后**的状态（到期的算 expired），所以 ['active'] 能同时挡掉
  *             provisional / superseded / expired —— 分身与外部 AI 的读口用它
+ *
+ * lifeOnly    只要带人生节点的和计划（「等你确认」、过了日子的预告用）；不传照旧。上万条记忆里这样的只有几十条，
+ *             所以先看那一行的原文里有没有，有才解析：整份解析一遍要占主线程一百毫秒上下
  */
-export function listEpisodes(userId, { type, since, limit = 100, includeExcluded = false, dimension, sourceId, origin, includeSuperseded = false, tiers, statuses } = {}) {
+/** 落盘的每一行都是 JSON.stringify 写的，键后面不带空格。 */
+const LIFE_ROW = Object.freeze(['"life_event":{', '"nature":"plan"']);
+export function listEpisodes(userId, { type, since, limit = 100, includeExcluded = false, dimension, sourceId, origin, includeSuperseded = false, tiers, statuses, lifeOnly = false, closedOnly = false } = {}) {
   const epDir = episodesDir(userId);
   if (!fs.existsSync(epDir)) return [];
 
@@ -1066,8 +1102,12 @@ export function listEpisodes(userId, { type, since, limit = 100, includeExcluded
       .filter(l => l.trim());
 
     for (const line of lines) {
+      if (lifeOnly && !LIFE_ROW.some((mark) => line.includes(mark))) continue;
+      if (closedOnly && !line.includes(CLOSED_ROW)) continue; // 只要对外面的 AI 关上的：一条都没关的账号，读一遍文件就完，不解析
       try {
         const ep = JSON.parse(line);
+        if (lifeOnly && !ep.life_event && ep.nature !== 'plan') continue;
+        if (closedOnly && !isClosedOutside(ep)) continue;
         if (type && ep.type !== type) continue;
         if (since && ep.created_at < since) continue;
         if (!includeExcluded && ep.ai_excluded) continue;
@@ -1290,10 +1330,16 @@ export function getUnconsolidatedEpisodes(userId, { limit = 100 } = {}) {
   return all.filter(ep => !ep.consolidated).slice(0, limit);
 }
 
-export function markEpisodesConsolidated(userId, episodeIds) {
+/**
+ * @param {string[]} episodeIds 这一轮看过的
+ * @param {{ keptOut?: string[] }} [opts] 其中没写进画像的（写的时候对外面的 AI 关着）。记一笔 not_in_profile：画像里没有它，
+ *   给外面的那份画像就不用为它少给；这会儿又打开了的不标，下一晚接着写进去。
+ */
+export function markEpisodesConsolidated(userId, episodeIds, { keptOut = [] } = {}) {
   const epDir = episodesDir(userId);
   if (!fs.existsSync(epDir)) return;
   const idSet = new Set(episodeIds);
+  const outSet = new Set(keptOut);
 
   const files = fs.readdirSync(epDir).filter(f => f.endsWith('.jsonl'));
 
@@ -1305,6 +1351,10 @@ export function markEpisodesConsolidated(userId, episodeIds) {
       try {
         const ep = JSON.parse(line);
         if (idSet.has(ep.id) && !ep.consolidated) {
+          if (outSet.has(ep.id)) {
+            if (!isClosedOutside(ep)) return line;
+            ep.not_in_profile = true;
+          }
           ep.consolidated = true;
           modified = true;
           return JSON.stringify(ep);
@@ -1414,6 +1464,12 @@ export function flushEpisodeUsage() {
   }
 }
 
+/** 取代者接着关：已经关着的不动，也不多记一笔流水。 */
+function closeOutside(userId, episodeId) {
+  const next = currentEpisodes(userId, [episodeId])?.get(episodeId);
+  if (!isClosedOutside(next)) setEpisodeFlag(userId, next?.id || episodeId, { outside_ai_excluded: true }, { actor: 'system' });
+}
+
 /**
  * Patch whitelisted privacy fields on a single episode (currently `ai_excluded`).
  * Rewrites the containing monthly file in place. Returns the updated episode, or
@@ -1433,6 +1489,14 @@ export function setEpisodeFlag(userId, episodeId, patch = {}, changeMeta = {}) {
         const ep = JSON.parse(line);
         if (ep.id === episodeId) {
           if ('ai_excluded' in patch) ep.ai_excluded = !!patch.ai_excluded;
+          // 只对外面的 AI 关上（closed-outside.mjs）：智伴照样能用。关着才有这个键
+          if ('outside_ai_excluded' in patch) {
+            if (patch.outside_ai_excluded === true) ep.outside_ai_excluded = true;
+            else {
+              delete ep.outside_ai_excluded;
+              if (ep.not_in_profile) { delete ep.not_in_profile; ep.consolidated = false; } // 关着的时候画像没写它：下一晚补上
+            }
+          }
           if ('impact_score' in patch && typeof patch.impact_score === 'number' && !Number.isNaN(patch.impact_score)) {
             ep.impact_score = Math.max(0, Math.min(1, patch.impact_score)); // 降权/恢复
           }
@@ -1502,7 +1566,8 @@ export function setEpisodeFlag(userId, episodeId, patch = {}, changeMeta = {}) {
           if (typeof patch.annotated_at === 'string' && Number.isFinite(Date.parse(patch.annotated_at))) ep.annotated_at = patch.annotated_at;
           if ('event_time' in patch) {
             // 事件发生时间（时间轴）：null 清除回退 created_at；否则归一化存储
-            ep.event_time = patch.event_time === null ? null : normalizeEventTime(patch.event_time);
+            // 你自己写的时间不再是推测（客户端会把读到的整个对象原样写回来，那个记号要在这里拿掉）
+            ep.event_time = patch.event_time === null ? null : normalizeEventTime(changeMeta?.actor === 'user' ? { ...patch.event_time, guessed: false } : patch.event_time);
           }
           if ('life_event' in patch) {
             // 人生节点标注：null 清除；否则**合并**到已有标注上再归一。
@@ -1598,6 +1663,13 @@ export function setEpisodeFlag(userId, episodeId, patch = {}, changeMeta = {}) {
             // 补 fingerprint 用的，正文本身不该在这里被就地改。
             ep.content_raw = patch.content_raw;
           }
+          // 撤销用（1.0「说一句就改」）：这几格原样放回改之前的样子，本来没有的键去掉——不归一、不合并、不标成你写的。
+          // 只给内部流程，路由层不放行
+          if (patch.put_back) {
+            for (const [k, v] of Object.entries(patch.put_back)) {
+              if (v === undefined) delete ep[k]; else ep[k] = v;
+            }
+          }
           // 任何一次 patch 都刷新 updated_at —— 没有它就分不清「一直没动过」和
           // 「昨天刚改过」，而记忆卡与沉睡复核都要看这个。
           ep.updated_at = new Date().toISOString();
@@ -1617,9 +1689,10 @@ export function setEpisodeFlag(userId, episodeId, patch = {}, changeMeta = {}) {
           if (found.ai_excluded) hideRawSources(userId, found, 'ai_excluded');
           else unhideRawSources(userId, episodeId, { onlyReason: 'ai_excluded' });
         } catch (e) { console.warn('[PCP] raw hidden ledger failed:', e?.message || e); }
+        if (found.ai_excluded) dropFromReads(userId, found);
       }
       // 变更流水（O5）：只记给人看的键；被新版本取代单独记成 supersede
-      const fields = loggedFlagFields(patch);
+      const fields = loggedFlagFields(patch.put_back || patch);
       if (Object.keys(fields).length) {
         const superseding = patch.status === 'superseded';
         recordChange(userId, {
@@ -1628,6 +1701,13 @@ export function setEpisodeFlag(userId, episodeId, patch = {}, changeMeta = {}) {
           actor: changeMeta.actor, runId: changeMeta.runId,
           ...(superseding ? { supersededBy: patch.superseded_by } : { fields }),
         });
+      }
+      // 对外面的 AI 关上的是这件事，不是这一版说法：被新的说法取代，新的那条接着关；打开了，旧的几版一起打开
+      if (patch.status === 'superseded' && patch.superseded_by && isClosedOutside(found)) closeOutside(userId, String(patch.superseded_by));
+      if ('outside_ai_excluded' in patch && !isClosedOutside(found)) {
+        for (const old of closedVersionsOf(listEpisodes(userId, { limit: 1_000_000, includeExcluded: true, includeSuperseded: true }), episodeId)) {
+          setEpisodeFlag(userId, old.id, { outside_ai_excluded: false }, changeMeta);
+        }
       }
       return found;
     }
@@ -1793,11 +1873,18 @@ export function removeEpisode(userId, episodeId, changeMeta = {}) {
       removeEpisodeEmbedding(userId, episodeId);
       // 删除 / 遗忘 / 撤销收下：它出自的原话也从原文检索里退场（raw-hidden.mjs；不会再被「改回可见」撤掉）
       try { hideRawSources(userId, removedEpisode, 'deleted'); } catch (e) { console.warn('[PCP] raw hidden ledger failed:', e?.message || e); }
+      dropFromReads(userId, removedEpisode);
       // 变更流水（O5）：只留指纹前 8 位，正文不进流水（与护照页「删了的」同一口径）
       recordChange(userId, {
         op: 'delete', episodeId, actor: changeMeta.actor, runId: changeMeta.runId,
         fingerprint: removedEpisode?.fingerprint,
       });
+      // 只删了这一版、它又关着：它取代过的旧说法接着关（撤销收下的更正会把旧说法放回来；整条一起删的随后就没了）
+      if (isClosedOutside(removedEpisode)) {
+        for (const old of listEpisodes(userId, { limit: 1_000_000, includeExcluded: true, includeSuperseded: true })) {
+          if (old.superseded_by === episodeId) closeOutside(userId, old.id);
+        }
+      }
       return removedEpisode;
     }
   }
@@ -1816,9 +1903,16 @@ export function removeEpisode(userId, episodeId, changeMeta = {}) {
 export function existingEpisodeIds(userId, ids) {
   const want = new Set([...(ids || [])].filter(Boolean).map(String));
   const found = new Set();
-  if (!want.size) return found;
+  scanEpisodeLines(userId, want, (id) => found.add(id));
+  return found;
+}
+
+/** 逐行找 episodes/*.jsonl 里这几条，新月份的文件先扫，找齐就停；找到一条叫一次 onHit(id, 那一行)。 */
+function scanEpisodeLines(userId, want, onHit) {
+  const left = new Set(want);
+  if (!left.size) return;
   const epDir = episodesDir(userId);
-  if (!fs.existsSync(epDir)) return found;
+  if (!fs.existsSync(epDir)) return;
   const files = fs.readdirSync(epDir).filter(f => f.endsWith('.jsonl')).sort().reverse();
   const HEAD = '{"id":"';
   for (const file of files) {
@@ -1834,13 +1928,66 @@ export function existingEpisodeIds(userId, ids) {
       if (id === null) {
         try { id = JSON.parse(line)?.id ?? null; } catch { continue; }
       }
-      if (id !== null && want.has(id)) {
-        found.add(id);
-        if (found.size === want.size) return found;
+      if (id !== null && left.delete(id)) {
+        onHit(id, line);
+        if (!left.size) return;
       }
     }
   }
-  return found;
+}
+
+/** 就这一条，退场了的也给；没有回 null。 */
+export function episodeById(userId, id) {
+  let ep = null;
+  scanEpisodeLines(userId, id ? [String(id)] : [], (_id, line) => { ep = JSON.parse(line); });
+  return ep;
+}
+
+/**
+ * 夜里整理画像读了哪几条，快照里记着编号（profile-guard.mjs 的 read）。这一条忘掉了、标了「不让 AI 提起」，
+ * 连它以前的几版一起从那份记录里去掉。
+ */
+function dropFromReads(userId, ep) {
+  try {
+    const file = path.join(userDir(userId), 'profile-snapshots.jsonl');
+    if (!fs.existsSync(file)) return;
+    const ids = [ep.id];
+    for (const id of ids) ids.push(...((id === ep.id ? ep : episodeById(userId, id))?.supersedes || []).filter((x) => !ids.includes(x)));
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    if (!lines.some((line) => ids.some((id) => line.includes(id)))) return;
+    const rows = lines.map((line) => JSON.parse(line)).map((row) => (row.read ? { ...row, read: row.read.filter((id) => !ids.includes(id)) } : row));
+    fs.writeFileSync(file, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+  } catch (e) { console.warn('[PCP] read log failed:', e?.message || e); }
+}
+
+/** 改正链最多走几跳（同 supersede.mjs 找当前版）。 */
+const MAX_VERSION_HOPS = 32;
+
+/**
+ * 这些 id 现在各是哪一条：改正过的顺着 superseded_by 走到现在那一版。删掉的（连同现在那一版删掉的）不在里面。
+ * 对话里「记下了」那一行刷新以后用它换成现在的样子：只为几条，不把整个人的记忆读一遍。
+ * @param {string} userId
+ * @param {Iterable<string>} ids
+ * @returns {Map<string, object>|null} 给的 id → 现在那一条；锁着、读出来是占位的时候是 null
+ */
+export function currentEpisodes(userId, ids) {
+  const asked = [...new Set([...(ids || [])].filter(Boolean).map(String))];
+  const rows = new Map();   // 找过的 id → 那一行；找过、没有的是 null
+  /** 沿着找到的行往后走：走到头，或者走到还没找过的那一条。转圈的停在圈里。 */
+  const latest = (id) => {
+    const seen = new Set();
+    let cur = id;
+    while (rows.get(cur)?.superseded_by && !seen.has(cur)) { seen.add(cur); cur = String(rows.get(cur).superseded_by); }
+    return cur;
+  };
+  for (let hop = 0; hop <= MAX_VERSION_HOPS; hop += 1) {
+    const want = new Set(asked.map(latest).filter((id) => !rows.has(id)));
+    if (!want.size) break;
+    for (const id of want) rows.set(id, null);
+    scanEpisodeLines(userId, want, (id, line) => { try { rows.set(id, JSON.parse(line)); } catch { /* 坏行当没有 */ } });
+  }
+  const now = new Map(asked.map((id) => [id, rows.get(latest(id))]).filter(([, ep]) => ep && !ep.superseded_by));
+  return [...now.values()].some((ep) => isSealedPlaceholder(ep.content_raw)) ? null : now;
 }
 
 /** 布尔契约保持不变（既有调用方与 privacy 测试都钉着它）。 */
@@ -2242,8 +2389,9 @@ export function resolveConflict(userId, conflictId, resolution) {
  * 把用户确认采用的值写入画像对应字段（dot-path，如 `core_identity.name`、
  * `semantic_memory.dimensions.health.summary`）。仅支持 core_identity /
  * semantic_memory 两个顶层分支；交由 updateProfile 做深合并 + 校验。
+ * 变更里的整张名单（重要的人……）是模型照着它看得见的那几位写的：hidden（./hidden-people.mjs）认得出的那几位原样留着。
  */
-export function applyConflictResolution(userId, field, value) {
+export function applyConflictResolution(userId, field, value, { hidden = () => false } = {}) {
   if (!field || typeof field !== 'string') return null;
   const parts = field.split('.').filter(Boolean);
   if (parts.length < 2) return null;
@@ -2256,7 +2404,7 @@ export function applyConflictResolution(userId, field, value) {
     cur = cur[parts[i]];
   }
   cur[parts[parts.length - 1]] = value;
-  return updateProfile(userId, patch);
+  return updateProfile(userId, keepHiddenPeople(patch, getProfile(userId), hidden));
 }
 
 // ══════════════════════════════════════════════════════════════════

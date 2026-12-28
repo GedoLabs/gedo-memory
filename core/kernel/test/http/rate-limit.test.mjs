@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 GEDO PTE. LTD.
 /**
- * 进程内限流桶：十二个桶各自的 burst 与回充节奏（与 rate-limit.mjs 顶部注释逐条对应）。时间用 node:test 的 Date 假钟推。
+ * 进程内限流桶：十三个桶各自的 burst 与回充节奏（与 rate-limit.mjs 顶部注释逐条对应）。时间用 node:test 的 Date 假钟推。
  * 旧树没有这些桶的单测（路由测试都把 *RateAllow 换成 () => true）。
  */
 import test from 'node:test';
@@ -22,9 +22,10 @@ const TABLE = [
   ['a2aPushRateAllow', 120, 500],
   ['inboundFormIpAllow', 5, 12 * 60_000],
   ['inboundFormEmailAllow', 3, 8 * 60 * 60_000],
+  ['memoryWriteAllow', 120, 60_000],
 ];
 
-test('十二个桶都导出了，表里一个不漏', () => {
+test('十三个桶都导出了，表里一个不漏', () => {
   const exported = Object.keys(RL).filter((k) => typeof RL[k] === 'function').sort();
   assert.deepEqual(exported, TABLE.map(([n]) => n).sort());
 });

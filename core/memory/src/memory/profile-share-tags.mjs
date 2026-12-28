@@ -13,6 +13,7 @@
  * 文字变了（整合改写过）＝新的键，没打过标就照旧按关键词判，下一轮再打；不再出现的键在打标时清掉。
  * 放在记忆目录里：注销（wipeUserMemory）一并删掉，导出不读它。
  * 读的那一侧（mcp/memory-reads.mjs readProfile）：模型标 ∪ 关键词，任一边说敏感就算——与情节同口径。
+ * 还没打标、又说到身体的，先按「拿不准」（12-24；同情节，世界那份除外）。
  */
 import crypto from 'node:crypto';
 // 文件轨读写经密封垫片（lib/vault-fs.mjs，与 node:fs 同签名；不在登记表里的路径原样透传）
@@ -22,6 +23,7 @@ import path from 'node:path';
 import { dataPath } from '../lib/data-dir.mjs';
 import { getProfile } from './memory-file.service.mjs';
 import { pcpProfileToGmpIdentity, pcpProfileToGmpSemantic } from '../gmp/pcp-mapping.mjs';
+import { sensitiveOfOwn } from '../lib/share-scope.mjs';
 
 const FILE = 'profile-share-tags.json';
 const NO_TAGS = Object.freeze([]);
@@ -78,13 +80,17 @@ export function profileTexts(identity, semantic) {
   return [...new Set(out)];
 }
 
-/** 读的那一侧：给一段画像文字，回模型打过的敏感标（没打过＝空，按关键词判）。 */
-export function profileTagLookup(userId) {
+/**
+ * 读的那一侧：给一段画像文字，回模型打过的敏感标。没打过的：等得来标的（awaitsTag）说到身体先按「拿不准」，
+ * 其余回空（按关键词判）。
+ */
+export function profileTagLookup(userId, { awaitsTag = false } = {}) {
   const tags = readCache(userId);
-  if (!Object.keys(tags).length) return () => NO_TAGS;
+  if (!awaitsTag && !Object.keys(tags).length) return () => NO_TAGS;
   return (text) => {
     const hit = tags[textKey(text)];
-    return Array.isArray(hit?.sensitive) ? hit.sensitive : NO_TAGS;
+    if (Array.isArray(hit?.sensitive)) return hit.sensitive;
+    return awaitsTag ? sensitiveOfOwn(text, { untagged: true }) : NO_TAGS;
   };
 }
 

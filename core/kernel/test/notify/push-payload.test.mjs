@@ -60,6 +60,13 @@ test('buildPushMessages：敏感 → 三语通用标题、不带正文；badge /
   assert.deepEqual(buildPushMessages({ id: 'n0', category: 'task', title: 't' }, []), []);
 });
 
+test('buildPushMessages：图标上的数可以按设备给；回 null 的那台不带这个键（手机上留着原来的数），0 照写', () => {
+  const ntf = { id: 'n9', language: 'en', category: 'task', title: 't' };
+  const [ios, android] = buildPushMessages(ntf, [IOS, ANDROID], { badge: (d) => (d.id === 'pd_ios' ? null : 0) });
+  assert.equal('badge' in ios, false);
+  assert.equal(android.badge, 0);
+});
+
 test('buildPushMessages：标题 / 正文还是密封占位（钥匙不在）→ 按敏感通知发，绝不把占位推到锁屏', async () => {
   const off = await createOffVaultPort();
   registerVaultPort({ ...off, seal: { ...off.seal, isSealedPlaceholder: (v) => v === '⟨sealed⟩' } }, { by: 'sovereignty' });

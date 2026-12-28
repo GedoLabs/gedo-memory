@@ -103,8 +103,8 @@ export class MemoryStore {
   searchEpisodes(userId, query, opts) { return notImplemented('searchEpisodes'); }
   /** Episodes not yet folded into semantic memory. @param {string} userId @param {object} [opts] {limit} */
   getUnconsolidatedEpisodes(userId, opts) { return notImplemented('getUnconsolidatedEpisodes'); }
-  /** Mark episodes consolidated. @param {string} userId @param {string[]} episodeIds */
-  markEpisodesConsolidated(userId, episodeIds) { return notImplemented('markEpisodesConsolidated'); }
+  /** Mark episodes consolidated. @param {string} userId @param {string[]} episodeIds @param {object} [opts] {keptOut} */
+  markEpisodesConsolidated(userId, episodeIds, opts) { return notImplemented('markEpisodesConsolidated'); }
   /** Bump usage_count (TSS access_freq). @param {string} userId @param {string} episodeId */
   incrementEpisodeUsage(userId, episodeId) { return notImplemented('incrementEpisodeUsage'); }
   incrementEpisodeCitation(userId, episodeId) { return notImplemented('incrementEpisodeCitation'); }
@@ -116,6 +116,10 @@ export class MemoryStore {
   removeEpisode(userId, episodeId) { return notImplemented('removeEpisode'); }
   /** 给定 id 里哪些 episode 还在（不论状态；只有硬删了的不在）。@param {string} userId @param {Iterable<string>} ids @returns {Set<string>} */
   existingEpisodeIds(userId, ids) { return notImplemented('existingEpisodeIds'); }
+  /** 这些 id 现在各是哪一条：改正过的走到现在那一版，删掉的不在里面；锁着读不了是 null。@param {string} userId @param {Iterable<string>} ids @returns {Map<string, object>|null} */
+  currentEpisodes(userId, ids) { return notImplemented('currentEpisodes'); }
+  /** 说过「忘掉」、撤销时限也过了的那几条，在对话里可能写着的编号：翻历史时按它去掉抄着的原文。@param {string} userId @param {number} [now] @returns {Set<string>} */
+  forgottenCopies(userId, now) { return notImplemented('forgottenCopies'); }
 
   // ── Episode embeddings (L4 vector index) [P1] ─────────────────────
   /** Persist an episode's embedding vector. @param {string} userId @param {string} episodeId @param {number[]} vector @param {object} [meta] {model} */
@@ -146,7 +150,7 @@ export class MemoryStore {
   /** @param {string} userId @param {string} conflictId @param {string} resolution */
   resolveConflict(userId, conflictId, resolution) { return notImplemented('resolveConflict'); }
   /** Write a chosen value into the profile by dot-path. @param {string} userId @param {string} field @param {*} value */
-  applyConflictResolution(userId, field, value) { return notImplemented('applyConflictResolution'); }
+  applyConflictResolution(userId, field, value, opts) { return notImplemented('applyConflictResolution'); }
 
   // ── Consolidation log ─────────────────────────────────────────────
   /** @param {string} userId @param {object} entry */

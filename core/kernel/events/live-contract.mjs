@@ -50,8 +50,8 @@ export const EXTERNAL_ACTION_OUTCOMES = Object.freeze(['executed', 'failed', 'ca
 
 export const LIVE_EVENT_TYPES = Object.freeze(['job', 'activity', 'card', 'deliverable', 'notice']);
 
-/** notice 帧的 kind：铃铛 / 收件箱（记忆候选）/ 来源库 / Gedo 世界（带 world_id、不带正文）。 */
-export const NOTICE_KINDS = Object.freeze(['notification', 'inbox', 'sources', 'world']);
+/** notice 帧的 kind：铃铛 / 收件箱（记忆候选）/ 来源库 / Gedo 世界（带 world_id、不带正文）/「等你确认」的数可能变了（12-24）。 */
+export const NOTICE_KINDS = Object.freeze(['notification', 'inbox', 'sources', 'world', 'waiting']);
 export const WORLD_ID_RE = /^[a-z_][a-z0-9_]{0,39}$/;
 
 // ── 总线事件──────────

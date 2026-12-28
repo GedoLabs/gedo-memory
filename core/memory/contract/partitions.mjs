@@ -23,7 +23,7 @@ export const FILE_PARTITION = Object.freeze([
   ['memory/embedding.mjs', 'recall.A'], ['memory/embedding-providers.mjs', 'recall.A'], ['memory/embed-backlog.mjs', 'recall.A'],
   ['memory/retrieval/', 'recall.A'], ['memory/keyword-', 'recall.A'], ['memory/lookup-index.mjs', 'recall.A'],
   ['memory/relevance-cutoff.mjs', 'recall.A'], ['memory/context-builder.mjs', 'recall.A'],
-  ['memory/store/', 'recall.A'], ['memory/memory-file.service.mjs', 'recall.A'],
+  ['memory/store/', 'recall.A'], ['memory/memory-file.service.mjs', 'recall.A'], ['memory/episode-page.mjs', 'recall.A'],
   ['memory/entity-', 'recall.B'], ['memory/record-link.mjs', 'recall.B'], ['memory/record-recall.mjs', 'recall.B'],
   ['memory/counterpart.mjs', 'recall.B'],
   ['memory/event-time.mjs', 'recall.C'], ['memory/life-event.mjs', 'recall.C'], ['memory/intent-classifier.mjs', 'recall.C'],

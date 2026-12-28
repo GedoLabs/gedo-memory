@@ -46,7 +46,7 @@ describe('① 词表：内核镜像与 TS 契约逐字一致', { skip: !(liveTs 
     assert.deepEqual([...live.EXTERNAL_ACTION_OUTCOMES], tsArray(cardsTs, 'EXTERNAL_ACTION_OUTCOMES'));
   });
   for (const name of ['PROGRESS_HEARTBEAT_S', 'PROGRESS_STALL_BEATS', 'ACTIVITY_KEEP']) it(`数值常量 · ${name}`, () => assert.equal(live[name], tsNumber(liveTs, name)));
-  it('notice.kind 的四个词都在 live.ts 的 notice 帧里；聊天流的事件表里有四种状态事件', () => {
+  it('notice.kind 的五个词都在 live.ts 的 notice 帧里；聊天流的事件表里有四种状态事件', () => {
     const noticeLine = /notice: \{ kind: ([^;]+);/.exec(liveTs)?.[1] ?? '';
     for (const k of live.NOTICE_KINDS) assert.ok(noticeLine.includes(`'${k}'`), `live.ts notice 帧缺 ${k}`);
     const chatTypes = tsArray(sseTs, 'CHAT_STREAM_EVENT_TYPES');

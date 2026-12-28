@@ -22,6 +22,7 @@
  *   根 `index.md` 带 `okf_version: "0.2"`，每个类型目录一份 index.md；`log.md` 记这次导出
  *
  * 缺省不含你标了「不让 AI 提起」的记忆（这类包常被喂给别的 AI）；`includeExcluded` 才带上，根索引写明各有几条。
+ * 你只对外面的 AI 关上的（12-25）怎么都不含，连画像里可能带着它的几段（memory/closed-outside.mjs）。
  * 是快照：Gedo 里改了，这份不跟着变。
  */
 
@@ -29,6 +30,8 @@ import JSZip from 'jszip';
 import yaml from 'js-yaml';
 import { getMemoryStore } from '../memory/store/index.mjs';
 import { pcpProfileToGmpIdentity, pcpProfileToGmpSemantic, pcpProfileToGmpLife } from './pcp-mapping.mjs';
+import { closedFor, judgeClosed } from '../mcp/memory-reads.mjs';
+import { NOTHING_CLOSED, closedCount, withoutClosedEvidence, withoutClosedInProfile, withoutClosedLife } from '../memory/closed-outside.mjs';
 
 export const OKF_VERSION = '0.2';
 
@@ -136,10 +139,14 @@ function basicText(v) {
   return String(v ?? '');
 }
 
-/** 画像 → profile.md（只放热层：称呼、职业、北极星、在意 / 底线、特点、重要的人、基础事实、时期、八维小结）。 */
-export function profileToConcept(profile, { at } = {}) {
-  const id = pcpProfileToGmpIdentity(profile || {});
-  const sem = pcpProfileToGmpSemantic(profile || {});
+/**
+ * 画像 → profile.md（只放热层：称呼、职业、北极星、在意 / 底线、特点、重要的人、基础事实、时期、八维小结）。
+ * @param {{ at?: string, closed?: object, judge?: object }} [opts] closed / judge＝memory-reads closedFor 与 judgeClosed 的结果，关上过东西的才要
+ */
+export function profileToConcept(profile, { at, closed = NOTHING_CLOSED, judge = null } = {}) {
+  const { identity: id, semantic: sem } = withoutClosedInProfile(
+    { identity: pcpProfileToGmpIdentity(profile || {}), semantic: pcpProfileToGmpSemantic(profile || {}) }, closed, judge,
+  );
   const fm = {
     type: 'Person Profile',
     title: id.name ? `Profile of ${id.name}` : 'Profile',
@@ -157,7 +164,7 @@ export function profileToConcept(profile, { at } = {}) {
   const dims = Object.entries(sem.dimensions || {}).filter(([, b]) => b?.summary);
   const dimLines = dims.map(([d, b]) => `- **${d}**: ${String(b.summary).replace(/\s+/g, ' ').trim()}`);
   // 一生（§6.3）：基础事实、确认过的时期与你分的几章——与 .gmp 的 life.json 同一份（pcpProfileToGmpLife）
-  const life = pcpProfileToGmpLife(profile || {});
+  const life = withoutClosedLife(pcpProfileToGmpLife(profile || {}), profile?.semantic_memory?.life?.periods, closed, judge);
   const basicLines = life ? Object.entries(life.basics).filter(([k]) => k !== 'source').map(([k, v]) => `- **${k}**: ${basicText(v)}`).filter((l) => !l.endsWith(': ')) : [];
   const periodLines = life ? [...life.periods].sort((a, b) => String(b.start?.value).localeCompare(String(a.start?.value)))
     .map((p) => `- **${p.kind}**: ${p.label} (${p.start?.value || '?'}–${p.end?.value || 'now'})`) : [];
@@ -176,7 +183,9 @@ export function profileToConcept(profile, { at } = {}) {
  * @returns {Promise<{ buffer: Buffer, filename: string, stats: object }>}
  */
 export async function buildOkfBundle(userId, { includeExcluded = false, now = new Date(), tz = 'UTC' } = {}) {
-  const all = MemoryFileService.listEpisodes(userId, { limit: 1_000_000, includeExcluded: true, includeSuperseded: true }) || [];
+  const every = MemoryFileService.listEpisodes(userId, { limit: 1_000_000, includeExcluded: true, includeSuperseded: true }) || [];
+  const closed = closedFor(userId);
+  const all = every.filter((ep) => !closed.ids.has(ep.id));
   const excluded = all.filter((ep) => ep.ai_excluded);
   const episodes = includeExcluded ? all : all.filter((ep) => !ep.ai_excluded);
   const pathById = new Map(episodes.map((ep) => [ep.id, relPathOf(ep)]));
@@ -185,13 +194,13 @@ export async function buildOkfBundle(userId, { includeExcluded = false, now = ne
   const root = 'gedo-memory-okf';
   const byDir = new Map();
   for (const ep of episodes) {
-    const c = episodeToConcept(ep, { pathById });
+    const c = episodeToConcept(withoutClosedEvidence(ep, closed), { pathById });
     zip.file(`${root}/${c.path}`, c.text);
     const dir = c.path.split('/')[1];
     if (!byDir.has(dir)) byDir.set(dir, []);
     byDir.get(dir).push({ file: c.path.split('/').pop(), title: firstLine(ep.content_raw, 40), description: c.description, status: statusOf(ep) });
   }
-  const profile = profileToConcept(MemoryFileService.getProfile(userId), { at: now.toISOString() });
+  const profile = profileToConcept(MemoryFileService.getProfile(userId), { at: now.toISOString(), closed, judge: judgeClosed(userId, closed) });
   zip.file(`${root}/${profile.path}`, profile.text);
 
   for (const [dir, items] of byDir) {
@@ -207,6 +216,7 @@ export async function buildOkfBundle(userId, { includeExcluded = false, now = ne
     deprecated: episodes.filter((ep) => statusOf(ep) === 'deprecated').length,
     draft: episodes.filter((ep) => statusOf(ep) === 'draft').length,
     excluded_left_out: includeExcluded ? 0 : excluded.length,
+    ...(closed.eps.length ? { closed_left_out: closedCount(closed) } : {}),
   };
   const rootIndex = [
     '---', `okf_version: "${OKF_VERSION}"`, '---', '',
@@ -214,6 +224,7 @@ export async function buildOkfBundle(userId, { includeExcluded = false, now = ne
     `* Exported from Gedo on ${day}. It is a snapshot: changes made in Gedo afterwards are not reflected here.`,
     '* Each memory is one Markdown file with OKF frontmatter. `verified: human:me` means you wrote or confirmed it; `status: draft` means it was imported and not yet confirmed; `status: deprecated` means a later memory superseded it (kept for history).',
     stats.excluded_left_out ? `* ${stats.excluded_left_out} memories you marked "don't bring this up" are not included.` : '* Memories you marked "don\'t bring this up" are included and tagged with `gedo_ai_excluded`.',
+    ...(closed.eps.length ? [`* Memories you closed to AIs outside Gedo are not included (${stats.closed_left_out}, not counting older or expired versions), and neither are the parts of the profile that may repeat them.`] : []),
     '* Access control is not part of this format: whoever has this folder can read all of it.',
     '', '# Profile', '', '* [Profile](profile.md) - Who you are, as Gedo understands it', '',
     '# Memories', '',

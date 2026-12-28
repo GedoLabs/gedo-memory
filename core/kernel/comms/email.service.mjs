@@ -251,6 +251,28 @@ export function sendAccountRestored(user, { renewal = null } = {}) {
   return render_and_send('account_restored', lang, user.email, { name: displayName(user), renewal, loginUrl: appUrl('/auth/login') });
 }
 
+/**
+ * 代为导出的下载信。只发到账号邮箱（user.email）。
+ * 链接指向 backend 的公开下载路由：配了 API_PUBLIC_URL 用它，否则走网页同源的 /api（web 与生产 nginx 都把 /api/* 转给 backend）。
+ * 本机没配发信、开了 AUTH_DEV_ECHO_CODE 时（与验证码同一个开关，生产恒关）：链接打一行 [dev-echo] 到日志、按「已发送」回——
+ * 本机走查代为导出靠它；生产没配发信照实回 skipped（申请记 mail_unconfigured）。
+ */
+export async function sendDataExportReady(user, { token, expiresAt } = {}) {
+  const lang = langForUser(user);
+  const path = `/public/v1/data-export/${encodeURIComponent(String(token || ''))}`;
+  const downloadUrl = apiBaseUrl() ? `${apiBaseUrl()}${path}` : appUrl(`/api${path}`);
+  const result = await render_and_send('data_export_ready', lang, user.email, {
+    name: displayName(user),
+    downloadUrl,
+    expires: expiresAt ? formatDateTime(new Date(expiresAt), lang) : null,
+  });
+  if (!result?.ok && result?.skipped && devEchoCodeEnabled()) {
+    console.info(`[dev-echo] 导出链接 → ${user.email}：${downloadUrl} （AUTH_DEV_ECHO_CODE，非生产才有）`);
+    return { ok: true, dev_echo: true };
+  }
+  return result;
+}
+
 export function sendPasswordChanged(user) {
   const lang = langForUser(user);
   return render_and_send('password_changed', lang, user.email, { name: displayName(user) });
@@ -339,9 +361,12 @@ export function sendPaymentFailed(user, opts = {}) {
 
 // ── Account ──────────────────────────────────────────────────────────────────
 
-/** User row is already gone by the time this sends — pass captured email/name/lang. */
-export function sendAccountDeleted({ email, name, lang } = {}) {
-  return render_and_send('account_deleted', lang || 'en', email, { name: name || null });
+/**
+ * User row is already gone by the time this sends — pass captured email/name/lang.
+ * renewal（12-16）：删之前停续订的结果（stopped / manual / none / already 各一句；别的不提）。
+ */
+export function sendAccountDeleted({ email, name, lang, renewal } = {}) {
+  return render_and_send('account_deleted', lang || 'en', email, { name: name || null, renewal: renewal || null });
 }
 
 // ── Growth (P1, en-first) ─────────────────────────────────────────────────────

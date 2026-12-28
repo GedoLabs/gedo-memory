@@ -93,10 +93,11 @@ describe('③ 旧助手 → kernel.* 事件', () => {
     assert.equal(checkLiveEventPayload('kernel.job_activity', seen[0][1]), null);
   });
 
-  it('noticeChanged：四种 kind；world 必带合法 world_id 且只带它；别的 kind 不发', () => {
+  it('noticeChanged：五种 kind；world 必带合法 world_id 且只带它；别的 kind 不发', () => {
     noticeChanged('u1', 'notification');
     noticeChanged('u1', 'inbox');
     noticeChanged('u1', 'sources');
+    noticeChanged('u1', 'waiting', { count: 3 });       // 只带是哪一种，数由客户端自己去取
     noticeChanged('u1', 'world', { world_id: 'river_bend', secret: 'x' });
     noticeChanged('u1', 'world');                       // 缺 world_id
     noticeChanged('u1', 'world', { world_id: 'Bad Id' });
@@ -106,6 +107,7 @@ describe('③ 旧助手 → kernel.* 事件', () => {
       { user_id: 'u1', kind: 'notification' },
       { user_id: 'u1', kind: 'inbox' },
       { user_id: 'u1', kind: 'sources' },
+      { user_id: 'u1', kind: 'waiting' },
       { user_id: 'u1', kind: 'world', world_id: 'river_bend' },
     ]);
     for (const [, p] of seen) assert.equal(checkLiveEventPayload('kernel.notice_changed', p), null);

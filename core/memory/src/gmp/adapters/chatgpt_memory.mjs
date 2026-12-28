@@ -89,7 +89,7 @@ function humanDim(dim) {
     career: 'Career',
     family: 'Family',
     finance: 'Finance',
-    growth: 'Personal growth',
+    growth: 'Learning',
     social: 'Social',
     hobby: 'Hobbies',
     self_realization: 'Self-realization',

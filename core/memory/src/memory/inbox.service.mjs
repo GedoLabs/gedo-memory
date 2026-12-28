@@ -12,6 +12,7 @@
  * per-user 文件树的 episodes/profile），PG 迁移时只需重写此处。
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { Store } from '../lib/store.mjs';
 import { createBillingService } from '../services/billing.service.mjs';
 import { captureToCandidate } from '../services/conversation.service.mjs';
@@ -19,8 +20,9 @@ import { langOf } from './engines/i18n.mjs';
 import { getMemoryStore } from './store/index.mjs';
 import { captureMemory } from './capture.mjs';
 import { markDirty as markEntitySummaryDirty } from './entity-summary.service.mjs';
+import { isMemoryPaused } from './context-builder.mjs';
 import { getPendingConflicts } from './conflict-resolver.mjs';
-import { classifyDimensions } from './dimension-classifier.mjs';
+import { dimensionsFor } from './dimension-classifier.mjs';
 import { parseEventTimeFromText } from './event-time.mjs';
 import { classifyLifeEventByRules } from './life-event.mjs';
 import { embedEpisode } from './embedding.mjs';
@@ -35,6 +37,7 @@ import { bandOf } from './capture-band.mjs';
 import { isSealedPlaceholder } from '../lib/vault-codec.mjs';
 import { canonicalFactKey, cleanRelationValue } from './entity-relation.mjs';
 import { ENTITY_SUGGEST_MAX_EVIDENCE } from './entity-registry.mjs';
+import { hiddenPeople } from './hidden-people.mjs';
 import { addReplyPreference, removeReplyPreference } from './reply-preferences.mjs';
 import { runAsUser } from '../lib/request-user.mjs';
 import { applyOrganize, undoOrganize, isOrganizeKind } from './organize.service.mjs';
@@ -42,6 +45,7 @@ import { applyProcedure, undoProcedure } from './procedures.mjs';
 import { undoForget, forgetUndoable, FORGET_KIND } from './forget-request.mjs';
 import { convertExpiredCaptures } from './capture-expiry.mjs';
 import { numericDualWriteEnabled, linkEpisodeToRecord, unlinkRecordEverywhere } from './record-link.mjs';
+import { unhideRawSources } from './raw-hidden.mjs';
 
 const store = Store();
 const billing = createBillingService(store);
@@ -73,6 +77,9 @@ function liveGoalIdOf(userId, goalId) {
   return g.id;
 }
 
+/** 收下时你能改的几格（改了类型，抽取时给的性质跟着让位）。 */
+const EDITABLE_KEYS = Object.freeze(['content', 'title', 'due_date', 'tags', 'type', 'nature', 'dimensions']);
+
 /**
  * Approve 一条 capture：套用户行内编辑 + materialise 到对应存储。
  * memory → memoryItems(旧) + episodes(新，带 source_id 回链)；task → tasks；
@@ -103,6 +110,9 @@ export async function approveCaptureWithEdits(user, capture, editsInput, { auto 
     payload.type = edits.type;
   }
   if (Array.isArray(edits.dimensions)) payload.dimensions = edits.dimensions.map(String).slice(0, 8);
+  // 你改过的那几格，留一份改之前的：撤了退回待确认，退的是原文（putCapturesBack）。本来没有这一格的记 null
+  const was = EDITABLE_KEYS.filter((k) => !isDeepStrictEqual(payload[k], capture.payload?.[k])).map((k) => [k, capture.payload?.[k] ?? null]);
+  if (was.length) payload.before_edit = Object.fromEntries(was);
 
   const patch = { status: 'confirmed', payload, decided_at: new Date().toISOString() };
   if (capture.kind === 'task') {
@@ -253,7 +263,7 @@ export async function approveCaptureWithEdits(user, capture, editsInput, { auto 
     }
   } else if (capture.kind === 'event_correction_suggest') {
     // 更正一条情节的年份 / 地点（世界开发方案 §4.5，11-27：沙盘「待核对」里你改的）：收下才改那条情节。
-    // 年份精确到年；地点改人生节点上的地点和地点标注；来源等级按逐条 / 批量。改之前的值存进 payload.prev，撤销照它还原。
+    // 时间精确到年，或到月（12-22）；地点改人生节点上的地点和地点标注；来源等级按逐条 / 批量。改之前的值存进 payload.prev，撤销照它还原。
     const epId = String(payload.episode_id || '');
     const ep = (MemoryFileService.listEpisodes(user.id, { limit: 100000 }) || []).find((e) => e.id === epId);
     if (!ep) throw new Error('episode_not_found');
@@ -262,9 +272,9 @@ export async function approveCaptureWithEdits(user, capture, editsInput, { auto 
       confirmed_via: ep.confirmed_via ?? null, confirmed_at: ep.confirmed_at ?? null,
     };
     const patch = { confirmed_via: via === 'batch' ? 'batch' : 'single', confirmed_at: new Date().toISOString() };
-    if (payload.event_time?.value) patch.event_time = { value: String(payload.event_time.value), precision: 'year', approximate: false };
+    if (payload.event_time?.value) patch.event_time = { value: String(payload.event_time.value), precision: payload.event_time.precision === 'month' ? 'month' : 'year', approximate: false };
     if (payload.place) {
-      patch.place = payload.place;
+      patch.place = { ...payload.place, by: 'you' };                          // 你收下的更正：给世界时不再标「推测」（12-22）
       if (ep.life_event) patch.life_event = { place: payload.place };
     }
     MemoryFileService.setEpisodeFlag(user.id, epId, patch, { op: 'correction' });
@@ -345,9 +355,7 @@ export async function approveCaptureWithEdits(user, capture, editsInput, { auto 
       reminderDate: payload.reminder_date || null,
       confidence: capture.confidence,
       entityIds: Array.isArray(payload.entity_ids) ? payload.entity_ids : [],
-      dimensions: Array.isArray(payload.dimensions) && payload.dimensions.length
-        ? payload.dimensions
-        : classifyDimensions(content_raw, tags),
+      ...dimensionsFor(payload.dimensions, content_raw, tags),
       // 人生节点与事件时间：抽取时已经算好并存进 payload（conversation.service），
       // 这里只是把它带过物化这一步。payload 没有（旧 capture / 导入管线）就现算一次
       // ——否则「先进收件箱、后确认」的碎片会永远没有节点标注，而同一句话直接
@@ -483,6 +491,12 @@ export async function undoCaptureMaterialised(user, capture) {
   if (capture.kind === 'procedure_suggest') undoProcedure(user.id, capture);
   // 对话里说的「忘掉」（B5）：撤销窗口内改回可见、撤掉指纹；窗口过了已经真删，路由先挡（not_undoable）
   if (capture.kind === FORGET_KIND) undoForget(user, capture);
+  // 碎片在开头就删了：候选里的那份正文跟着清（12-15）。放最后——上面几步还要读 payload
+  if (capture.episode_id) {
+    store.markCapturesForEpisode(user.id, capture.episode_id);
+    // 删掉记忆也会把它标成 undone。多记这一笔，对话里那一行才分得清是撤销了还是删掉了（1.0 第 1 批）
+    store.updateCapture(user.id, capture.id, { taken_back: true });
+  }
 }
 
 /**
@@ -498,18 +512,25 @@ export async function undoCaptureMaterialised(user, capture) {
  * 画像要等到第二天才有东西——「复制给 ChatGPT」拿到的是一段空白，对外接入读到的画像也是空的。
  * 这里在收下之后补跑一次夜间档固化（它本来就只处理还没固化过的碎片）。同一个人同时只跑一次；
  * 以这个人的身份跑，拒绝过第三方 AI 共享的人照样在出站口被拦下。不计费：与夜间任务同一性质。
+ * 暂停了记忆的不补（这一趟会读旧的）：收下的几条照存，恢复以后的那一晚一起整理。下面猜建卡那一趟一样。
  */
+/** 这两趟也记在他名下，注销时等它收完尾。这一层够不着登记处，起进程的那一方递进来；没递就不记。*/
+let trackWork = (_userId, work) => work;
+export function setWorkTracker(track) { trackWork = track; }
 const profileRefreshInFlight = new Set();
+/** 分段收的一批还没收完，欠着一次。 */
+const profileRefreshOwed = new Set();
 function scheduleProfileRefresh(userId) {
   if (!userId || profileRefreshInFlight.has(userId)) return;
   profileRefreshInFlight.add(userId);
   const timer = setTimeout(() => {
-    runAsUser(userId, async () => {
+    trackWork(userId, runAsUser(userId, async () => {
+      if (isMemoryPaused(userId)) return;
       const { consolidate } = await import('./consolidation.service.mjs');
       await consolidate(userId, { level: 'nightly' });
     })
       .catch((e) => console.warn('[inbox] profile refresh after move failed:', e?.message || e))
-      .finally(() => profileRefreshInFlight.delete(userId));
+      .finally(() => profileRefreshInFlight.delete(userId)));
   }, 0);
   timer.unref?.();
 }
@@ -533,10 +554,11 @@ function scheduleEntitySuggest(userId, episodeIds) {
   const delay = Number.isFinite(raw) && raw >= 0 ? raw : 20_000;
   const timer = setTimeout(() => {
     entitySuggestQueue.delete(userId);
-    runAsUser(userId, async () => {
+    trackWork(userId, runAsUser(userId, async () => {
+      if (isMemoryPaused(userId)) return;
       const { suggestEntitiesForEpisodeIds } = await import('./consolidation.service.mjs');
       await suggestEntitiesForEpisodeIds(userId, [...ids]);
-    }).catch((e) => console.warn('[inbox] entity suggest after import failed:', e?.message || e));
+    }).catch((e) => console.warn('[inbox] entity suggest after import failed:', e?.message || e)));
   }, delay);
   timer.unref?.();
 }
@@ -574,7 +596,13 @@ export function collectDecisionCandidates(userId, { limit = 20 } = {}) {
   return { proposed: n };
 }
 
-export async function processCaptureDecisions(user, decisions) {
+/**
+ * `batchId`（1.0 界面「等你确认」的整批收）：这一次收下的、去掉的候选都带上批号，整批撤销按它找（ops/waiting.mjs 的 ofBatch）。
+ * 已经在用（provisional）的不带——撤销会把在用的那条删掉，不给整批撤。`batch` 说明这是整批里切出来的一段
+ * （切着做），免得最后剩一条时被记成逐条看过。`more` 说后面还有几段：搬家清单收完补跑一次画像，等最后一段再跑，
+ * 不在第一段收完就开跑（它看不见后面几段，还会一段跑一次）。三样都不给，和以前一字不差。
+ */
+export async function processCaptureDecisions(user, decisions, { batchId = null, batch = false, more = false } = {}) {
   const warnMode = process.env.ENTITLEMENT_MODE === 'warn';
   let moveAccepted = 0;
   const importedEpisodeIds = [];
@@ -601,7 +629,7 @@ export async function processCaptureDecisions(user, decisions) {
   };
   // 一次请求里收下不止一条＝批量收下（G11）：卡上单点「收下」、单条 decide 都是一条；「全收下」「收下所选（n）」是批量。
   // 批里这一条你改过再收的，算逐条看过（改字就是看过了）。
-  const isBatch = decisions.filter((d) => d?.decision === 'approve').length > 1;
+  const isBatch = batch || decisions.filter((d) => d?.decision === 'approve').length > 1;
   const viaOf = (d) => (isBatch && !(d?.edits && typeof d.edits === 'object' && Object.keys(d.edits).length) ? 'batch' : 'single');
   for (const d of decisions) {
     const capture = store.getCapture(user.id, String(d?.id || ''));
@@ -622,7 +650,7 @@ export async function processCaptureDecisions(user, decisions) {
           console.error('[inbox] provisional reject undo error:', e);
         }
       }
-      store.updateCapture(user.id, capture.id, { status: 'rejected', decided_at: new Date().toISOString() });
+      store.updateCapture(user.id, capture.id, { status: 'rejected', decided_at: new Date().toISOString(), ...(batchId && !isProvisional ? { decided_batch: batchId } : {}) });
       rejected.push(capture.id);
       bump(capture.source_id, 'rejected');
       track(capture, 'rejected');
@@ -658,7 +686,7 @@ export async function processCaptureDecisions(user, decisions) {
     }
     try {
       const patch = await approveCaptureWithEdits(user, capture, d?.edits, { via: viaOf(d) });
-      store.updateCapture(user.id, capture.id, patch);
+      store.updateCapture(user.id, capture.id, batchId ? { ...patch, decided_batch: batchId } : patch);
       confirmed.push(capture.id);
       bump(capture.source_id, 'accepted');
       track(capture, 'accepted');
@@ -682,7 +710,8 @@ export async function processCaptureDecisions(user, decisions) {
       ...(meta.status === 'review' && !stillPending ? { status: 'done' } : {}),
     });
   }
-  if (moveAccepted > 0) scheduleProfileRefresh(user.id);
+  if (moveAccepted > 0) profileRefreshOwed.add(user.id);
+  if (!more && profileRefreshOwed.delete(user.id)) scheduleProfileRefresh(user.id);
   scheduleEntitySuggest(user.id, importedEpisodeIds);
   return { confirmed, rejected, failed };
 }
@@ -747,6 +776,107 @@ export async function undoCapturesBatch(user, { ids, sourceId, turnId, since, un
     }
   }
   return { undone, failed };
+}
+
+// ── 「等你确认」里的撤销：退回原处──────────────────
+
+/** 收下的时候往候选里添的那几格（撤销的底、新建出来的编号）：退回去以后不该还带着。 */
+const ADDED_ON_ACCEPT = Object.freeze({
+  entity_fact: ['prev'], entity_suggest: ['entity_id', 'entity_created'], preference_suggest: ['prev'], reply_preference_suggest: ['pref_id'], procedure_suggest: ['rule_id'],
+  basics_suggest: ['prev', 'prev_source'], period_suggest: ['period_id', 'period_created', 'prev_form'], event_correction_suggest: ['prev'], decision_suggest: ['decision_id'],
+  organize_merge: ['prev'], organize_archive: ['prev'],
+});
+/** 收下之前的那份正文：你改过的几格换回原文，收下时添的去掉。 */
+function asProposed(c) {
+  const { before_edit: was = {}, ...payload } = c.payload || {};
+  const added = ADDED_ON_ACCEPT[c.kind] || [];
+  return Object.fromEntries(Object.entries({ ...payload, ...was }).filter(([k, v]) => !added.includes(k) && !(v === null && Object.hasOwn(was, k))));
+}
+/** 候选行上说「落成了哪一条」「几时、哪一批定的」的那几格。 */
+const DECIDED_KEYS = ['status', 'payload', 'episode_id', 'memory_item_id', 'task_id', 'record_id', 'decided_at', 'decided_batch'];
+
+/** 收下这条纠正时退场的旧说法，恢复成在用的。只认确实被它取代的；原来就没确认过的，回到没确认。 */
+export function reviveReplaced(userId, capture) {
+  const ids = new Set(capture.intent === 'correction' ? (capture.supersede_targets || []).map((t) => t?.id).filter(Boolean) : []);
+  if (!ids.size || !capture.episode_id) return;
+  const unconfirmed = new Set(store.listCaptures(userId, { status: 'provisional', limit: 100000, maxAgeDays: 36500 }).map((c) => c.episode_id));
+  for (const ep of MemoryFileService.listEpisodes(userId, { limit: 100000, includeSuperseded: true, includeExcluded: true })) {
+    if (!ids.has(ep.id) || ep.superseded_by !== capture.episode_id) continue;
+    MemoryFileService.setEpisodeFlag(userId, ep.id, { status: unconfirmed.has(ep.id) ? 'provisional' : 'active', superseded_by: null, expired_at: null }, { actor: 'user', op: 'restore' });
+  }
+}
+
+/**
+ * 把处理过的候选放回待确认，可以再答一遍：收下的先撤掉落下的东西，没要的直接放回。原话、来路、风险提示都还在，
+ * 你改过的字也退回改之前的，期限照原来那条算——和没答过一样。
+ * 老接口的撤销（undoCapturesBatch、/v1/me/captures/:id/undo）照旧是撤了就不再记着，这里不改它们。比它们多做的四件：
+ *   · 先把候选和落下的那条断开、改回待确认，再去撤——情节一删，还连着它的候选正文会被清掉，就退不回来了；
+ *   · 它取代过的旧说法一起恢复，不然新旧两条都不在了；
+ *   · 出处的原话放回原文检索（删情节会把它藏起来）；
+ *   · 收下待办时撞上同名、原样交回来的那一条是你自己的，不删。
+ * 过了期限的不放回（放回去也是马上过期），照旧算撤了，`restored` 里没有它。
+ *
+ * 哪几条能放回、按什么先后，调用方定（ops/waiting.mjs 的 canPutBack、undoEach）。
+ */
+export async function putCapturesBack(user, ids) {
+  const undone = [];
+  const restored = [];
+  const failed = [];
+  const bySource = new Map(); // source_id → { accepted, rejected, back }
+  for (const id of ids) {
+    const row = store.getCapture(user.id, id);
+    if (!['confirmed', 'rejected'].includes(row?.status) || row.scrubbed_at) continue; // 现取现看：别的设备可能也在撤这一批
+    const before = structuredClone(row); // 旧树的 store 交的是活引用，下面一改它就跟着变
+    const now = new Date().toISOString();
+    const late = expiresAt(before) <= now;
+    const accepted = before.status === 'confirmed';
+    // task_id 等撤完再去掉：新树的 store 删待办时靠它找是哪条候选；「撤销过」那一笔也是撤的时候才记上的
+    const back = {
+      status: 'pending', payload: asProposed(before), episode_id: null, memory_item_id: null,
+      ...(before.kind === 'record_suggest' ? { record_id: null } : {}), decided_at: null, decided_batch: null,
+    };
+    if (!late) store.updateCapture(user.id, before.id, back);
+    if (accepted) {
+      const task = before.task_id ? store.getTask(user.id, before.task_id) : null;
+      const mine = Boolean(task) && String(task.created_at || '') < String(before.decided_at || '');
+      try {
+        await undoCaptureMaterialised(user, mine ? { ...before, task_id: null } : before);
+        reviveReplaced(user.id, before);
+        if (!late && before.episode_id) unhideRawSources(user.id, before.episode_id, { onlyReason: 'deleted' });
+      } catch (e) {
+        console.error('[inbox] put back error:', e);
+        if (!late) store.updateCapture(user.id, before.id, Object.fromEntries(DECIDED_KEYS.map((k) => [k, before[k] ?? null])));
+        failed.push({ id: before.id, error: 'undo_failed', detail: e.message });
+        continue;
+      }
+    }
+    if (late) store.updateCapture(user.id, before.id, accepted ? { status: 'undone', decided_at: now } : { decided_batch: null });
+    else if (accepted) store.updateCapture(user.id, before.id, { task_id: null, taken_back: null });
+    undone.push(before.id);
+    if (!late) restored.push(before.id);
+    if (!before.source_id) continue;
+    const n = bySource.get(before.source_id) || { accepted: 0, rejected: 0, back: 0 };
+    // 收下、不要的条数是按批裁决时记上的，只退那些
+    if (before.decided_batch) n[accepted ? 'accepted' : 'rejected'] += 1;
+    if (!late) n.back += 1;
+    bySource.set(before.source_id, n);
+  }
+  // 同一批里新建的卡也撤掉了：放回去的别再指着它。再收下时按名字重新找，没有就再建
+  const cardGone = (id) => !store.getEntity(user.id, id);
+  for (const id of restored) {
+    const p = store.getCapture(user.id, id).payload;
+    if (p.entity_id && cardGone(p.entity_id)) store.updateCapture(user.id, id, { payload: { ...p, entity_id: null } });
+    else if (Array.isArray(p.entity_ids) && p.entity_ids.some(cardGone)) store.updateCapture(user.id, id, { payload: { ...p, entity_ids: p.entity_ids.filter((x) => !cardGone(x)) } });
+  }
+  for (const [sourceId, n] of bySource) {
+    const meta = SourceStore.getSource(user.id, sourceId);
+    if (!meta) continue;
+    SourceStore.updateSource(user.id, sourceId, {
+      stats: { accepted: Math.max(0, (meta.stats?.accepted || 0) - n.accepted), rejected: Math.max(0, (meta.stats?.rejected || 0) - n.rejected) },
+      ...(n.back && meta.status === 'done' ? { status: 'review' } : {}),
+    });
+  }
+  return { undone, restored, failed };
 }
 
 /**
@@ -952,7 +1082,7 @@ export function buildInboxSnapshot(user, { itemsLimit = 200 } = {}) {
  * conflict approve = 采用新值写画像（可用 edits.resolved_value 覆盖），
  * reject = 保留原值；capture 走 processCaptureDecisions（含配额门）。
  */
-export async function decideInboxBatch(user, decisions) {
+export async function decideInboxBatch(user, decisions, opts = {}) {
   const conflictDecisions = decisions.filter((d) => String(d?.id || '').startsWith('conflict_'));
   const captureDecisions = decisions.filter((d) => !String(d?.id || '').startsWith('conflict_'));
 
@@ -971,7 +1101,7 @@ export async function decideInboxBatch(user, decisions) {
             resolved_value: resolvedValue,
             reasoning: 'User inbox decision',
           });
-          MemoryFileService.applyConflictResolution(user.id, conflict.field, resolvedValue);
+          MemoryFileService.applyConflictResolution(user.id, conflict.field, resolvedValue, { hidden: hiddenPeople(store.listCardsAndKept(user.id)) });
           conflicts.applied.push(d.id);
         } else {
           MemoryFileService.resolveConflict(user.id, conflictId, {
@@ -988,7 +1118,7 @@ export async function decideInboxBatch(user, decisions) {
   }
 
   const captureResult = captureDecisions.length
-    ? await processCaptureDecisions(user, captureDecisions)
+    ? await processCaptureDecisions(user, captureDecisions, opts)
     : { confirmed: [], rejected: [], failed: [] };
 
   return { ...captureResult, conflicts };
