@@ -287,8 +287,8 @@ export function pcpEpisodeToGmpEpisode(ep, opts = {}) {
   if (reminderDate) out.reminder_date = reminderDate;
   const et = normalizeEventTime(ep.event_time);
   if (et) {
-    // v0.2 schema 的 event_time 不收别的键、精度只认六档：终点不导出；季节 / 学期的 value 本来就是那一段开始的月，按月导出、标约
-    const { end: _end, ...rest } = et;
+    // v0.2 schema 的 event_time 不收别的键、精度只认六档：终点和「整理时推的」那个记号不导出；季节 / 学期的 value 本来就是那一段开始的月，按月导出、标约
+    const { end: _end, guessed: _guessed, ...rest } = et;
     out.event_time = rest.precision === 'season' || rest.precision === 'term' ? { ...rest, precision: 'month', approximate: true } : rest;
   }
   if (typeof ep.confidence === 'number') out.confidence = clamp01(ep.confidence);

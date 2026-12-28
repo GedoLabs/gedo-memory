@@ -18,6 +18,7 @@ import { MAX_GMP_BYTES, GMP_PACK_MAX_BYTES, readBodyBuffer, readBodyToTempFile }
  */
 const GMP_EXCLUDE_MAX = 200;
 import { clientIp } from '../../http/request.mjs';
+import { memoryWriteAllow } from '../../http/rate-limit.mjs';
 import { abortIdempotent, beginIdempotent, normalizeRequestId, settleIdempotent } from '../../lib/idempotency.mjs';
 import { ENABLE_LLM } from '../../http/config.mjs';
 import { normalizeLang, outputLanguageDirective } from '../../lib/language.mjs';
@@ -25,15 +26,17 @@ import { getLLMRouter } from '../../llm/router.mjs';
 import { getPendingConflicts, resolveAllConflicts } from '../../memory/conflict-resolver.mjs';
 import { consolidate, consolidateFull, consolidateRuleBased } from '../../memory/consolidation.service.mjs';
 import { buildMemoryContext, trackedGoalsOf } from '../../memory/context-builder.mjs';
-import { classifyDimensions } from '../../memory/dimension-classifier.mjs';
+import { hiddenPeople, hiddenPeriod, keepHiddenPeople, withoutHiddenPeople } from '../../memory/hidden-people.mjs';
+import { dimensionsFor } from '../../memory/dimension-classifier.mjs';
 import { embedEpisode, embedQuery } from '../../memory/embedding.mjs';
 import { generateAutobiography, getAutobiography } from '../../memory/engines/autobiography-engine.mjs';
 import { computeDimensionAssessment, getDimensionAssessment, confirmDimensionLevelFor } from '../../memory/engines/dimension-engine.mjs';
 import { langOf } from '../../memory/engines/i18n.mjs';
-import { computeIdentity, getIdentity } from '../../memory/engines/identity-engine.mjs';
+import { computeIdentity, identityForPage } from '../../memory/engines/identity-engine.mjs';
 import { generateNarrative, getNarrative, renderNarrativeContext } from '../../memory/engines/narrative-engine.mjs';
 import { computeState, renderStateContext } from '../../memory/engines/state-engine.mjs';
 import { parseEventTimeFromText } from '../../memory/event-time.mjs';
+import { countEpisodes } from '../../memory/episode-page.mjs';
 import { EPISODE_TYPES } from '../../memory/types.mjs';
 import { buildInboxSnapshot, decideInboxBatch } from '../../memory/inbox.service.mjs';
 import { answerAsk, openChatAsk, notedChatAsk, talkSummary, openGuesses, cardLifeGap } from '../../memory/asks.service.mjs';
@@ -41,10 +44,16 @@ import { liveRollups } from '../../memory/rollups.mjs';
 import { classifyIntent } from '../../memory/intent-classifier.mjs';
 import { migrateMemoryItems } from '../../memory/migration.mjs';
 import * as SourceStore from '../../memory/source-store.mjs';
+import { marksIn, quotedItems } from '../../memory/source-marks.mjs';
+import { rememberedBySource } from '../../memory/source-remembered.mjs';
+import { answerTodos, settleTodos, todosToAsk } from '../../memory/source-todos.mjs';
+import { accountTimezone, toWallClock } from '../../lib/timezone.mjs';
 import * as CodingUpload from '../../services/coding-sessions-upload.service.mjs';
 import { getEntitlementsForTier } from '../../lib/entitlements.mjs';
 import { aiSharingDeclined } from '../../lib/ai-consent.mjs';
 import { mayProcessWithAI } from '../../memory/source-privacy.mjs';
+import { enqueueSourceEmbed } from '../../memory/embed-backlog.mjs';
+import { embedRawForSource } from '../../memory/raw-layer.mjs';
 import { cancelJobsBySource, enqueueJob, getQueuePosition } from '../../lib/job-queue.mjs';
 import * as Metrics from '../../lib/metrics.mjs';
 import http from 'node:http';
@@ -75,9 +84,19 @@ function worldPeriodsChanged(userId) {
   }
 }
 
+/** 今天在你那边是几号。 */
+const todayOf = (settings) => toWallClock(accountTimezone(settings)).slice(0, 10);
+/** 资料里写着、还要问你加不加的待办（source-todos.mjs）。没有要问的就没有这一格。 */
+function todosPart(settings, meta) {
+  const todos = todosToAsk(meta, { lang: normalizeLang(settings?.language), today: todayOf(settings) });
+  return todos ? { todos } : {};
+}
+
 /** @param {import('../../http/route-context.mjs').RouteContext} ctx */
 export function createRoutes(ctx) {
   const { store, billing, sendJson, corsHeaders, readJsonBody, MemoryFileService } = ctx;
+  /** `?for=ai`：要交给模型的那一份，几张名单里没有标了「不让 AI 提起」的人；照着它写回来的，那几位原样留着。不带这个参数和以前一样。 */
+  const hiddenFor = (u, user) => hiddenPeople(u?.searchParams.get('for') === 'ai' ? store.listCardsAndKept(user.id) : []);
   return [
   {
     /**
@@ -92,23 +111,25 @@ export function createRoutes(ctx) {
       const eps = MemoryFileService.listEpisodes(user.id, {
         limit: 100000, includeExcluded: true, includeSuperseded: true,
       });
+      const count = countEpisodes(eps);
       const inbox = buildInboxSnapshot(user, { itemsLimit: 0 });
       const sources = SourceStore.listSources(user.id);
       const { forgottenStats } = await import('../../memory/forgotten.mjs');
+      const { countEpisodesWithoutVector } = await import('../../memory/vector-janitor.mjs');
       return sendJson(res, 200, {
         counts: {
-          total: eps.length,
+          total: count.current,
           pending: inbox.counts?.total ?? 0,
-          provisional: eps.filter((e) => e.status === 'provisional').length,
-          external: eps.filter((e) => e.authority === 'external').length,
-          superseded: eps.filter((e) => e.status === 'superseded').length,
-          ai_excluded: eps.filter((e) => e.ai_excluded).length,
+          provisional: count.provisional,
+          external: count.external,
+          superseded: count.superseded,
+          ai_excluded: count.ai_excluded,
           sources: sources.length,
           sources_processing: sources.filter((m) => ['queued', 'fetching', 'parsing', 'extracting'].includes(m.status)).length,
-          // 这个用户自己有多少份资料还没补齐向量。**不能用 embedBacklogSize()**：
-          // 那是进程级队列长度，把别人的待办算进来，用户会看到一个跟自己无关的数字
+          // 界面写的是「还有 n 条没有向量」：n 是这个人自己的记忆有几条（此前数的是几份资料，12-25 改）。
+          // **不能用 embedBacklogSize()**：那是进程级队列长度，把别人的待办算进来，用户会看到一个跟自己无关的数字
           // 在那儿跳——而这一页存在的全部理由就是「这些数字说的是我」。
-          embed_backlog: sources.filter((m) => m.index_state === 'pending' || m.index_state === 'partial').length,
+          embed_backlog: await countEpisodesWithoutVector(user.id),
         },
         // 「它替你挡了多少次」——这个数字是遗忘功能是否真在工作的唯一证据。
         forgotten: forgottenStats(user.id),
@@ -167,15 +188,17 @@ export function createRoutes(ctx) {
   {
     // L1 Core Identity + L2 Semantic Memory
     method: 'GET', path: '/v1/memory/profile',
-    handler: (req, res, { user }) => sendJson(res, 200, MemoryFileService.getProfile(user.id), corsHeaders()),
+    handler: (req, res, { u, user }) => sendJson(res, 200, withoutHiddenPeople(MemoryFileService.getProfile(user.id), hiddenFor(u, user)), corsHeaders()),
   },
   {
     method: 'PUT', path: '/v1/memory/profile',
-    handler: async (req, res, { user }) => {
+    handler: async (req, res, { u, user }) => {
       const body = await readJsonBody(req);
       if (!body || body.__parse_error) return sendJson(res, 400, { error: 'bad_json' }, corsHeaders());
+      const hidden = hiddenFor(u, user);
       try {
-        return sendJson(res, 200, MemoryFileService.updateProfile(user.id, body, { actor: 'user' }), corsHeaders());
+        const saved = MemoryFileService.updateProfile(user.id, keepHiddenPeople(body, MemoryFileService.getProfile(user.id), hidden), { actor: 'user' });
+        return sendJson(res, 200, withoutHiddenPeople(saved, hidden), corsHeaders());
       } catch (e) {
         return sendJson(res, 400, { error: e.message }, corsHeaders());
       }
@@ -239,7 +262,11 @@ export function createRoutes(ctx) {
   {
     // 时期（MEMORY_LIFE_REDESIGN_2026-11 §3.3）：确认的 + 从碎片现算的草稿
     method: 'GET', path: '/v1/memory/periods',
-    handler: (req, res, { user }) => sendJson(res, 200, MemoryFileService.listPeriods(user.id), corsHeaders()),
+    handler: (req, res, { u, user }) => {
+      const { periods, ...rest } = MemoryFileService.listPeriods(user.id);
+      const hidden = hiddenPeriod(hiddenFor(u, user));
+      return sendJson(res, 200, { periods: periods.filter((p) => !hidden(p)), ...rest }, corsHeaders());
+    },
   },
   {
     method: 'POST', path: '/v1/memory/periods',
@@ -390,6 +417,11 @@ export function createRoutes(ctx) {
         if (prior.state === 'replay') return sendJson(res, prior.status, prior.body, corsHeaders());
         if (prior.state === 'in_flight') return sendJson(res, 409, { error: 'request_in_flight' }, corsHeaders());
       }
+      // 按人限速，与 POST /v1/memory/capture 共用一个桶。放在幂等之后：同一条的重放不占名额；被挡的把幂等键放掉，客户端过会儿能重发
+      if (!memoryWriteAllow(user.id)) {
+        if (reqId) abortIdempotent(user.id, reqId);
+        return sendJson(res, 429, { error: 'rate_limited' }, { ...corsHeaders(), 'retry-after': '60' });
+      }
       try {
         const tags = Array.isArray(body.tags) ? body.tags : [];
         const episode = MemoryFileService.addEpisode(user.id, {
@@ -402,9 +434,7 @@ export function createRoutes(ctx) {
           reminderDate: body.reminder_date || null,
           confidence: body.confidence,
           // 维度：用户选了就用（createEpisode 会钳制到标准 8 维）；没选走关键词兜底。
-          dimensions: Array.isArray(body.dimensions) && body.dimensions.length
-            ? body.dimensions
-            : classifyDimensions(contentRaw, tags),
+          ...dimensionsFor(body.dimensions, contentRaw, tags),
           // 事件发生时间（时间轴补录）：用户显式传入优先；否则从文本保守解析显式年份/日期
           // （best-effort，无显式过往时间则留 null 回退 created_at）。
           eventTime: body.event_time ?? parseEventTimeFromText(contentRaw),
@@ -453,11 +483,12 @@ export function createRoutes(ctx) {
         { feature: isDeepRefresh ? 'profile.deep_refresh' : 'memory.light_consolidate' }
       );
       if (consolidateGate) return sendJson(res, 402, consolidateGate, corsHeaders());
+      const costSince = new Date().toISOString();   // 新额度规则按这之后的真实花费扣（quota-v2.mjs）；没开的人不看它
       try {
         const result = (useLLM && ENABLE_LLM)
           ? await consolidate(user.id, { force, level })
           : consolidateRuleBased(user.id);
-        billing.recordUsage(user.id, isDeepRefresh ? 'profile.deep_refresh' : 'memory.light_consolidate');
+        billing.recordUsage(user.id, isDeepRefresh ? 'profile.deep_refresh' : 'memory.light_consolidate', { costSince });
         return sendJson(res, 200, result, corsHeaders());
       } catch (e) {
         console.error('[API] Consolidation error:', e);
@@ -506,12 +537,12 @@ export function createRoutes(ctx) {
     handler: async (req, res, { u, user }) => {
       // 与 /v1/memory/narrative 同参：引擎侧 normalizeWindow 收敛非法值到 30
       const w = parseInt(u.searchParams.get('window') || '30', 10);
-      const profile = MemoryFileService.getProfile(user.id);
+      const profile = withoutHiddenPeople(MemoryFileService.getProfile(user.id), hiddenFor(u, user));
       const working = MemoryFileService.getWorkingMemory(user.id);
       const stats = MemoryFileService.getMemoryStats(user.id, langOf(user.id));
       const state = computeState(user.id);
       const narrative = await getNarrative(user.id, w);   // 引擎版，与那条路由一致
-      const identity = await getIdentity(user.id);
+      const identity = await identityForPage(user.id);
       const dimensions = await getDimensionAssessment(user.id);
       // 只回条数：两个消费方（web/mobile 画像页）都只用 .length 画徽标，
       // 整份冲突列表属于收件箱的活，别让这个「可轮询」端点扛。
@@ -539,7 +570,7 @@ export function createRoutes(ctx) {
   {
     // Dynamic identity model (Identity Engine, P3)
     method: 'GET', path: '/v1/memory/identity',
-    handler: async (req, res, { user }) => sendJson(res, 200, await getIdentity(user.id), corsHeaders()),
+    handler: async (req, res, { user }) => sendJson(res, 200, await identityForPage(user.id), corsHeaders()),
   },
   {
     method: 'GET', path: '/v1/memory/identity/versions',
@@ -846,7 +877,7 @@ export function createRoutes(ctx) {
         let applied = false;
         if (body.resolution === 'accept_new' || body.resolution === 'merge') {
           try {
-            MemoryFileService.applyConflictResolution(user.id, conflict.field, body.resolved_value ?? conflict.new_value);
+            MemoryFileService.applyConflictResolution(user.id, conflict.field, body.resolved_value ?? conflict.new_value, { hidden: hiddenPeople(store.listCardsAndKept(user.id)) });
             applied = true;
           } catch (e) {
             console.error('[API] applyConflictResolution failed:', e.message);
@@ -1046,9 +1077,10 @@ export function createRoutes(ctx) {
       // 只收情节认得的类型（12-08 回归 F15）。以前什么类型都回 200：旧层条目落了，情节那半抛 Invalid episode type
       // 被吞掉——记忆列表（读情节）里看不到、只搜得到。web「记一笔」以前给的五种性质里有四种就这样丢了。
       if (!EPISODE_TYPES.includes(type)) return sendJson(res, 400, { error: 'invalid_type' }, corsHeaders());
-      // 记忆条数闸，与 POST /v1/memory/episodes 同一道（F8：web 记一笔走这里，以前不查，Free 的上限从 web 绕得过去）
+      // 记忆条数闸，与 POST /v1/memory/episodes 同一道（F8）。12-22 起三档都不设条数上限，这道闸眼下不会拦人；挡脚本靠下面的按人限速
       const memGate = billing.checkEntitlement(user.id, 'memory');
       if (memGate) return sendJson(res, 402, memGate, corsHeaders());
+      if (!memoryWriteAllow(user.id)) return sendJson(res, 429, { error: 'rate_limited' }, { ...corsHeaders(), 'retry-after': '60' });
 
       const content_struct = { summary: content_raw.slice(0, 80) };
       // v2 B5：双写走 captureMemory 单入口（互链 id）。原路径不做写后嵌入，交夜间 janitor 补嵌，保持不变。
@@ -1060,9 +1092,7 @@ export function createRoutes(ctx) {
           writeOrigin: 'manual',       // 手动记一笔：用户亲笔（信任面 V1 §3.1）
           contentStruct: content_struct,
           reminderDate: body.reminder_date || null,
-          dimensions: Array.isArray(body.dimensions) && body.dimensions.length
-            ? body.dimensions
-            : classifyDimensions(content_raw, tags),
+          ...dimensionsFor(body.dimensions, content_raw, tags),
           eventTime: body.event_time ?? parseEventTimeFromText(content_raw),
           embed: false,
           strict: true,
@@ -1201,7 +1231,8 @@ export function createRoutes(ctx) {
           title: filename.slice(0, 120) || null,
           origin: {
             filename: filename.slice(0, 200) || null,
-            mime: contentType.split(';')[0].trim() || null,
+            // App 传 .json 时不能把 application/json 写进 content-type（会走上面那支），真类型放在 x-source-mime
+            mime: String(req.headers['x-source-mime'] || contentType).split(';')[0].trim() || null,
             size_bytes: buf.length,
           },
         };
@@ -1343,9 +1374,15 @@ export function createRoutes(ctx) {
     // ← 自 handleRequest if 链迁入（v2 B1）：原 L1469-1480
     method: 'GET', path: '/v1/memory/sources',
     handler: async (req, res, { u, params, user }) => {
-      const sources = SourceStore.listSources(user.id).map((m) => ({
+      const metas = SourceStore.listSources(user.id);
+      // 每份多一格「记住的最要紧一句」（12-25，图 88 每行写的就是它）；一条都没记住的没有这一格
+      const remembered = metas.length
+        ? rememberedBySource(MemoryFileService.listEpisodes(user.id, { limit: 100_000, includeExcluded: true, includeSuperseded: true }))
+        : new Map();
+      const sources = metas.map((m) => ({
         ...SourceStore.toPublicSource(m),
         queue_position: m.status === 'queued' && m.job_id ? getQueuePosition(m.job_id) : null,
+        ...(remembered.has(m.id) ? { remembered: remembered.get(m.id) } : {}),
       }));
       const ent = getEntitlementsForTier(billing.resolveUserTier(user.id));
       const usage = billing.getMonthlyUsage(user.id);
@@ -1376,6 +1413,11 @@ export function createRoutes(ctx) {
           }
           const m2 = SourceStore.updateSource(user.id, sourceId, privacyPatch);
           if (!m2) return sendJson(res, 404, { error: 'not_found' }, corsHeaders());
+          // 刚放开的：关着的时候没算向量，现在就补，不等夜里（后台跑，算过的跳过）
+          if (mayProcessWithAI(m2) && !mayProcessWithAI(meta)) {
+            enqueueSourceEmbed(user.id, sourceId);
+            embedRawForSource(user.id, sourceId).catch((e) => console.warn('[sources] raw embed failed:', e?.message || e));
+          }
           if (!('pkm_state' in body) && !('pkm_note' in body)) {
             return sendJson(res, 200, SourceStore.toPublicSource(m2), corsHeaders());
           }
@@ -1419,6 +1461,7 @@ export function createRoutes(ctx) {
             queue_position: meta.status === 'queued' && meta.job_id ? getQueuePosition(meta.job_id) : null,
           },
           candidates: { pending, total },
+          ...todosPart(store.getSettings(user.id), meta),
         }, corsHeaders());
       }
       // DELETE：取消任务 + 清未决候选 + 删目录。已确认碎片保留（归用户记忆管理）。
@@ -1442,6 +1485,12 @@ export function createRoutes(ctx) {
       const fullText = SourceStore.readText(user.id, meta.id) || '';
       const chunks = chunksLimit === 0 ? [] : SourceStore.readChunks(user.id, meta.id);
       const chunksTotal = chunksLimit === 0 ? (meta.stats?.chunk_count || 0) : chunks.length;
+      // 挑出来的那几句在原文的哪里（12-25，图 08 / 100）：带 marks=1 才算、才给；只给落在这一页里的
+      const marks = u.searchParams.get('marks') === '1'
+        ? marksIn(fullText, quotedItems(user.id, meta.id, { store, memory: MemoryFileService }), {
+          chunks: () => (chunks.length ? chunks : SourceStore.readChunks(user.id, meta.id)), from: textOffset, to: textOffset + textLimit,
+        })
+        : null;
       return sendJson(res, 200, {
         text: { content: fullText.slice(textOffset, textOffset + textLimit), offset: textOffset, total: fullText.length },
         chunks: {
@@ -1454,7 +1503,26 @@ export function createRoutes(ctx) {
           offset: chunksOffset,
           total: chunksTotal,
         },
+        ...(marks ? { marks } : {}),
       }, corsHeaders());
+    },
+  },
+  {
+    // 资料里写着的待办：加上、不要（12-25，图 08 / 100）。加上的当场建成待办；两样都记下来，下次打开不再问。
+    method: 'POST', path: '/v1/memory/sources/:id/todos',
+    handler: async (req, res, { params, user }) => {
+      const body = await readJsonBody(req);
+      const meta = SourceStore.getSource(user.id, params.id);   // 收完请求体再读：连点两下，第二下要看得见第一下答了什么
+      if (!meta) return sendJson(res, 404, { error: 'not_found' }, corsHeaders());
+      const [add, decline] = [body?.add, body?.decline].map((ids) => (Array.isArray(ids) ? ids : []));
+      if (!add.length && !decline.length) return sendJson(res, 400, { error: 'bad_request' }, corsHeaders());
+      const settings = store.getSettings(user.id);
+      const answer = await answerTodos(user.id, meta, { add, decline }, { store, today: todayOf(settings) });
+      if (!answer) return sendJson(res, 503, { error: 'tasks_unavailable' }, corsHeaders());
+      const saved = SourceStore.updateSource(user.id, meta.id, {
+        todos: settleTodos(SourceStore.getSource(user.id, meta.id)?.todos, answer),
+      });
+      return sendJson(res, 200, { added: answer.added, ...todosPart(settings, saved) }, corsHeaders());
     },
   },
   {
@@ -1573,14 +1641,16 @@ export function createRoutes(ctx) {
     handler: async (req, res, { u, params, user }) => {
       const meta = SourceStore.getSource(user.id, params.id);
       if (!meta) return sendJson(res, 404, { error: 'not_found' }, corsHeaders());
-      // 两种情况可以（再）提取：
+      // 三种情况可以（再）提取：
       //   · 档案转记忆：当初只存档、没开提取（B2 单行道）；
       //   · 当初因为隐私档或 AI 共享同意被跳过、现在放行了（I0-4）。此前改判之后没有
       //     任何一条路能重新提取——`/extract` 认为它「已经在提取」，`/retry` 只认失败态，
-      //     删掉重传又会被判成同一档。
+      //     删掉重传又会被判成同一档；
+      //   · 读到一半他关掉的、现在放行了：从停下的地方接着读。传的时候已经算过一次导入，不再算。
       const skippedBefore = !!(meta.stats?.extract_skipped_privacy || meta.stats?.extract_skipped_consent);
       const reExtract = skippedBefore && meta.status === 'done';
-      if (meta.purposes?.extract !== false && !reExtract) {
+      const halfRead = !!meta.stats?.extract_stopped_privacy && ['done', 'review'].includes(meta.status);
+      if (meta.purposes?.extract !== false && !reExtract && !halfRead) {
         return sendJson(res, 409, { error: 'already_extracting' }, corsHeaders());
       }
       if (!mayProcessWithAI(meta)) {
@@ -1589,7 +1659,7 @@ export function createRoutes(ctx) {
       if (aiSharingDeclined(user.id)) {
         return sendJson(res, 403, { error: 'ai_consent_required' }, corsHeaders());
       }
-      const gate = billing.checkEntitlement(user.id, 'import_sources');
+      const gate = halfRead ? null : billing.checkEntitlement(user.id, 'import_sources');
       if (gate && process.env.ENTITLEMENT_MODE !== 'warn') {
         return sendJson(res, 402, gate, corsHeaders());
       }
@@ -1601,9 +1671,9 @@ export function createRoutes(ctx) {
         error: null,
         job_id: job.id,
         ...(reExtract ? { extract_cursor: null, extract_totals: null } : {}),
-        stats: { extract_skipped_privacy: 0, extract_skipped_consent: 0 },
+        stats: { extract_skipped_privacy: 0, extract_skipped_consent: 0, ...(halfRead ? { extract_stopped_privacy: 0 } : {}) },
       });
-      billing.recordUsage(user.id, 'memory.import_source', { force: true }); // 开提取才计导入配额
+      if (!halfRead) billing.recordUsage(user.id, 'memory.import_source', { force: true }); // 开提取才计导入配额
       return sendJson(res, 200, {
         source: SourceStore.toPublicSource(updated),
         queue_position: getQueuePosition(job.id),
@@ -1650,6 +1720,7 @@ export function createRoutes(ctx) {
       const out = K.searchKnowledge(user.id, u2.searchParams.get('q') || '', {
         limit,
         includeExpired: u2.searchParams.get('include_expired') === '1',
+        timezone: store.getSettings(user.id)?.timezone,
       });
       return sendJson(res, 200, out, corsHeaders());
     },
@@ -1742,31 +1813,34 @@ export function createRoutes(ctx) {
   },
   {
     method: 'POST', path: '/v1/memory/knowledge/notes',
-    handler: async (req, res, { user }) => {
+    // writtenBy：智伴在对话里替他存的才有，进程内调用给（操作目录）。真的 HTTP 请求给不出来，请求体里写了也不认；下面 PATCH 同
+    handler: async (req, res, { user, writtenBy }) => {
       const body = await readJsonBody(req);
       if (!body || body.__parse_error) return sendJson(res, 400, { error: 'bad_json' }, corsHeaders());
       if (!String(body.title || '').trim()) return sendJson(res, 400, { error: 'title_required' }, corsHeaders());
       const K = await import('../../memory/knowledge-store.mjs');
-      return sendJson(res, 201, K.createNote(user.id, body), corsHeaders());
+      // 有效期只给日期时按账号时区落到那天的起止
+      const note = K.createNote(user.id, body, { timezone: store.getSettings(user.id)?.timezone, writtenBy });
+      return sendJson(res, 201, note, corsHeaders());
     },
   },
   ...['GET', 'PATCH', 'DELETE'].map((method) => ({
     method, path: '/v1/memory/knowledge/notes/:id',
-    handler: async (req, res, { params, user }) => {
+    handler: async (req, res, { params, user, writtenBy }) => {
       const K = await import('../../memory/knowledge-store.mjs');
       if (method === 'GET') {
         const note = K.getNote(user.id, params.id);
         return sendJson(res, note ? 200 : 404, note || { error: 'not_found' }, corsHeaders());
       }
       if (method === 'DELETE') {
-        // 软删：置 archived，正文与事件都留着。硬删走 K5 主权协议，不从这条路。
+        // 软删：置 archived，正文与事件都留着。30 天后夜里那一趟真删（memory/deleted-notes.mjs）
         const row = K.archiveNote(user.id, params.id);
         return sendJson(res, row ? 200 : 404, row || { error: 'not_found' }, corsHeaders());
       }
       const body = await readJsonBody(req);
       if (!body || body.__parse_error) return sendJson(res, 400, { error: 'bad_json' }, corsHeaders());
       try {
-        const row = K.updateNote(user.id, params.id, body);
+        const row = K.updateNote(user.id, params.id, body, { timezone: store.getSettings(user.id)?.timezone, writtenBy });
         return sendJson(res, row ? 200 : 404, row || { error: 'not_found' }, corsHeaders());
       } catch (e) {
         // 掌握度降级是**拒绝**不是忽略：静默忽略会让调用方以为改成功了。
@@ -1774,6 +1848,16 @@ export function createRoutes(ctx) {
       }
     },
   })),
+  {
+    // 把删掉的一份找回来：删是软删（正文与事件都在），`?status=archived` 列得出哪几份、`deleted_at` 是删的那一刻，满 30 天就真没了。
+    // 本来就在的原样回，不算错——两台设备先后点了找回，后到的那次不该看见失败。
+    method: 'POST', path: '/v1/memory/knowledge/notes/:id/restore',
+    handler: async (req, res, { params, user }) => {
+      const K = await import('../../memory/knowledge-store.mjs');
+      const row = K.restoreNote(user.id, params.id);
+      return sendJson(res, row ? 200 : 404, row || { error: 'not_found' }, corsHeaders());
+    },
+  },
   {
     method: 'GET', path: '/v1/memory/knowledge/concepts',
     handler: async (req, res, { user }) => {

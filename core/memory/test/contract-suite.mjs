@@ -9,6 +9,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { LEGACY_INDEX, assertEventPayload } from '../contract/index.mjs';
 import { worldReadCases } from './world-reads-cases.mjs';
+import { waitingCases } from './waiting-cases.mjs';
 
 const byLegacy = (api) => new Proxy(api, {
   get(t, k) {
@@ -83,6 +84,18 @@ export function runContractSuite(label, makeEngine) {
       expect(C.forgetUndoable({ ...out.capture, payload: { ...out.capture.payload, finalized: true } })).toBe(false);
     });
 
+    it('遗忘：过了撤销时限，说得出对话里哪几个编号抄着它；「以后别提」的没删，不算（raw-hidden.mjs）', async () => {
+      const remember = (contentRaw) => C.captureMemory({ userId: U.u1, type: 'important_info', contentRaw, writeOrigin: 'test' }).episode;
+      const [gone, muted] = ['我上周去了医院复查', '别提体重'].map(remember);
+      const { capture } = C.applyForget({ id: U.u1 }, { episodeIds: [gone.id] });
+      C.applyForget({ id: U.u1 }, { episodeIds: [muted.id], mode: 'suppress' });
+      const copies = (at) => [...C.getMemoryStore().forgottenCopies(U.u1, at)];
+      expect(copies()).toEqual([]);
+      const after = copies(Date.parse(capture.payload.undo_until) + 1);
+      expect([after.includes(gone.id), after.includes(muted.id)]).toEqual([true, false]);
+      expect(C.getMemoryStore().forgottenCopies(U.u2).size).toBe(0);
+    });
+
     it('applyForget 没有 user 或没有命中时回空结果（forget-request.mjs 的 none）', async () => {
       expect(C.applyForget(null, { episodeIds: ['x'] })).toMatchObject({ capture: null, items: [] });
       expect(C.applyForget({ id: U.u1 }, { episodeIds: ['nope'] })).toMatchObject({ capture: null, items: [] });
@@ -133,6 +146,32 @@ export function runContractSuite(label, makeEngine) {
       const c = C.countShared(U.u1);
       expect(c.visible + c.withheld).toBeGreaterThanOrEqual(1);
       expect(C.visibleEpisodeIds(U.u1, [])).toBeInstanceOf(Set);
+    });
+
+    it('只对外面的 AI 关上一条：外部读和分身的画像那几格都没有它，自己的检索照旧；打开就回来（closed-outside.mjs · reads.visitorProfile）', async () => {
+      const { episode } = C.captureMemory({ userId: U.u1, type: 'important_info', contentRaw: '打算离职，开一家独立书店', writeOrigin: 'test' });
+      C.captureMemory({ userId: U.u1, type: 'important_info', contentRaw: '每周三晚上去滨江跑步', writeOrigin: 'test' });
+      h.api['profile.update'](U.u1, { core_identity: { name: 'Alex', profession: '独立书店店主', traits: ['爱跑步', '想开书店'] } }, { actor: 'user' });
+      const mine = () => h.api['profile.get'](U.u1);
+      const raw = mine();
+      expect(h.api['reads.visitorProfile'](U.u1)).toEqual(raw);
+      const flag = (on) => C.getMemoryStore().setEpisodeFlag(U.u1, episode.id, { outside_ai_excluded: on });
+
+      flag(true);
+      const p = h.api['reads.visitorProfile'](U.u1);
+      expect(p.core_identity).toMatchObject({ name: 'Alex', traits: ['爱跑步'] });
+      expect(JSON.stringify(p)).not.toMatch(/书店|离职/);
+      const out = await C.searchMemories(U.u1, { query: '书店' });
+      expect(JSON.stringify([out.items, C.recentMemories(U.u1).items])).not.toContain('书店');
+      expect(C.countShared(U.u1)).toMatchObject({ visible: 1, closed: 1 });
+      expect(C.searchOwnEpisodes(U.u1, '书店').map((e) => e.id)).toContain(episode.id);
+      expect(mine()).toEqual(raw); // 你自己看的那份不动
+      expect(h.api['reads.visitorProfile'](U.u2)).toBeTruthy(); // 别人的画像里也没有你的
+      expect(() => h.api['reads.visitorProfile']()).toThrow(/userId/);
+
+      flag(false);
+      expect(h.api['reads.visitorProfile'](U.u1)).toEqual(raw);
+      expect(C.countShared(U.u1)).toMatchObject({ visible: 2, closed: 0 });
     });
 
     it('shareForKey 没设过范围时回外部 AI 的缺省范围（share-scope DEFAULT_SHARE）', () => {
@@ -270,6 +309,20 @@ export function runContractSuite(label, makeEngine) {
       expect(api['inbox.withdraw'](U.u1, 'cap_nope')).toBe(false);
     });
 
+    it('inbox.decide：一条一条答，答过的、别人的说得出是哪一种；waiting.undo 按编号退回原处（目标收尾当场「记进一生」用）', async () => {
+      const api = h.api;
+      const [a, b] = ['拿到驾照', '学会游泳'].map((content) => api['inbox.create'](U.u1, { kind: 'memory', payload: { content } }).id);
+      const say = (id, decision = 'approve') => api['inbox.decide'](U.u1, [{ id, decision }]);
+      expect(await say(a)).toMatchObject({ confirmed: [a], rejected: [], failed: [] });
+      expect(await say(b, 'reject')).toMatchObject({ confirmed: [], rejected: [b], failed: [] });
+      expect((await say(a)).failed).toMatchObject([{ id: a, error: 'already_decided' }]);
+      expect((await api['inbox.decide'](U.u2, [{ id: a, decision: 'approve' }])).failed).toMatchObject([{ error: 'not_found' }]);
+      // 单条收下的不带批号：不会变成「整批收下的」里没名字的一批
+      expect(api['inbox.get'](U.u1, a).decided_batch ?? null).toBeNull();
+      expect(await api['waiting.undo'](U.u1, { ids: [a] })).toEqual({ undone: 1, restored: 1, failed: 0 });
+      expect(api['inbox.get'](U.u1, a).status).toBe('pending');
+    });
+
     it('人物卡：upsert / matchByName / upsertFact / touch', async () => {
       const api = h.api;
       const e = api['entities.upsert'](U.u1, { entity_type: 'person', name: '王芳', aliases: ['芳芳'] });
@@ -282,6 +335,61 @@ export function runContractSuite(label, makeEngine) {
       expect(api['entities.touch'](U.u1, e.id)?.interaction_count).toBe(1);
       const renamed = api['entities.upsert'](U.u1, { id: e.id, relation: '同事' });
       expect(renamed.id).toBe(e.id);
+    });
+
+    it('同一天：episodes.sameDay 按发生的那天对，没写哪天的按记下那天；只说到月的没有同一天；旧版本不出、编号留着', () => {
+      const api = h.api;
+      const on = (contentRaw, value, precision = 'day') => h.seedEpisode(U.u1, { contentRaw, eventTime: { value, precision } });
+      const run = on('一口气跑完 10 公里', '2026-11-21');
+      const dinner = on('和江屿吃了晚饭', '2026-11-21');
+      const other = on('去了无锡', '2026-11-22');
+      const month = on('那个月在搬家', '2026-11', 'month');
+      const today = h.seedEpisode(U.u1, { contentRaw: '没写哪天' });
+      const look = (id, u = U.u1) => api['episodes.sameDay'](u, id);
+      expect(look(run.id)).toMatchObject({ day: '2026-11-21', versions: [run.id], record_id: null });
+      expect(look(run.id).episode.content_raw).toBe('一口气跑完 10 公里');
+      expect(look(run.id).others.map((o) => o.episode.id)).toEqual([dinner.id]);
+      expect(look(other.id).others).toEqual([]);
+      expect(look(month.id)).toMatchObject({ day: null, others: [] });
+      expect(look(today.id).day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      // 改过正文的：旧的那版不当「同一天的别的」，编号跟在后面
+      const v2 = on('一口气跑完 10 公里，没停', '2026-11-21');
+      h.seedSuperseded(U.u1, run.id, v2.id);
+      expect(look(v2.id)).toMatchObject({ versions: [v2.id, run.id] });
+      expect(look(v2.id).others.map((o) => o.episode.id)).toEqual([dinner.id]);
+      expect(look('nope')).toBeNull();
+      expect(look(run.id, U.u2)).toBeNull();
+    });
+
+    it('用户指着的一份资料、一条笔记、一条记忆：pointed.read；没有的、别人的、不让提起的、忘掉的都是 null', async () => {
+      const read = (type, id, opts, u = U.u1) => h.api['pointed.read'](u, { type, id }, opts);
+      const make = (text, fields = {}) => {
+        const s = h.api['sources.create'](U.u1, { type: 'file', title: '租房合同', ...fields });
+        h.saveSourceText(U.u1, s.id, text);
+        h.api['sources.update'](U.u1, s.id, { status: 'done', ...(fields.privacy_level ? { privacy_level: fields.privacy_level } : {}) });
+        return s.id;
+      };
+      const short = make('房租每月 4,000 元');
+      expect(await read('source', short, { q: '房租' })).toEqual({ type: 'source', id: short, title: '租房合同', kind: 'file', collection_id: null, no_text: null, chars: 12, pages: null, whole: true, parts: [{ where: null, text: '房租每月 4,000 元' }] });
+      const long = await read('source', make(['开头'.repeat(600), '押金四千，退租后七日内退', ...Array.from({ length: 40 }, () => '其他约定。'.repeat(60))].join('\n\n')), { q: '押金怎么退' });
+      expect(long).toMatchObject({ whole: false, no_text: null });
+      expect(long.parts[0].where).toBe('start');
+      expect(long.parts.some((p) => p.text.includes('押金四千'))).toBe(true);
+      expect(long.parts.reduce((n, p) => n + p.text.length, 0)).toBeLessThanOrEqual(6000);
+      expect(await read('source', make('账号四千', { privacy_level: 'sensitive' }))).toMatchObject({ no_text: 'sensitive', parts: [] });
+
+      const note = h.seedNote(U.u1, { title: '复利', body: '本金连着利息一起滚', valid_until: '2020-01-01' });
+      expect(await read('note', note.id)).toMatchObject({ type: 'note', title: '复利', written_by: 'user', text: '本金连着利息一起滚', expired: true });
+
+      const old = h.seedEpisode(U.u1, { contentRaw: '住在杭州', eventTime: { value: '2026-03', precision: 'month' }, dimensions: ['family'] });
+      const ep = h.seedEpisode(U.u1, { contentRaw: '搬到上海', eventTime: { value: '2026-12-21', precision: 'day' }, dimensions: ['family'] });
+      h.seedSuperseded(U.u1, old.id, ep.id);
+      expect(await read('memory', old.id)).toEqual({ type: 'memory', id: ep.id, date: '2026-12-21', said: null, noted: false, today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), text: '搬到上海', chars: 4, dimensions: ['family'], expired: false });
+      const hidden = h.seedEpisode(U.u1, { contentRaw: '别提', aiExcluded: true });
+      const sim = h.seedEpisode(U.u1, { contentRaw: '那条路', tags: ['parallel_life'] });
+      for (const [type, id, u] of [['source', short, U.u2], ['source', 'src_nope'], ['note', note.id, U.u2], ['note', 'nope'], ['memory', ep.id, U.u2], ['memory', hidden.id], ['memory', sim.id], ['memory', 'nope'], ['goal', 'g1']]) {
+        expect(await read(type, id, {}, u), `${type} ${id}`).toBeNull();
+      }
     });
 
     it('情节、画像、工作记忆、测评：episodes.count / list、profile.get / update、reads.working、assessment.*', () => {
@@ -348,6 +456,39 @@ export function runContractSuite(label, makeEngine) {
       const token = await h.inviteTokenFor(U.u1, p.id);
       expect(typeof token).toBe('string');
       expect(api['entities.byInviteToken'](token)?.id).toBe(p.id);
+    });
+
+    it('收下以后撤：没动过的收回来，你改过的留着，已经不在的说不在；别人的动不了', async () => {
+      const api = h.api;
+      const write = (over = {}) => api['capture.write']({
+        userId: U.u1, type: 'important_info', contentRaw: '王阿姨会做红烧肉', tags: ['from:p1', 'source:visitor'], itemSource: 'passive_event', source: 'chat', writeOrigin: 'visitor_approve', ...over,
+      });
+      const has = (id) => api['episodes.list'](U.u1, { limit: 1000, includeExcluded: true }).some((e) => e.id === id);
+      const a = write();
+      expect(api['capture.takeBack'](U.u2, a.item.id)).toBe('gone');
+      expect(has(a.episode.id)).toBe(true);
+      expect(api['capture.takeBack'](U.u1, a.item.id)).toBe('restored');
+      expect([has(a.episode.id), api['capture.takeBack'](U.u1, a.item.id), api['capture.takeBack'](U.u1, 'nope')]).toEqual([false, 'gone', 'gone']);
+      for (const patch of [{ type: 'milestone' }, { outside_ai_excluded: true }]) {
+        const b = write({ contentRaw: `王阿姨在学做饭 ${Object.keys(patch)[0]}` });
+        api['store.instance']().setEpisodeFlag(U.u1, b.episode.id, patch, { actor: 'user' });
+        expect([api['capture.takeBack'](U.u1, b.item.id), has(b.episode.id)]).toEqual(['changed', true]);
+      }
+    });
+
+    it('卡上刚加的那一句：拿得掉；字改过的留着；一样的有两条只拿一条', async () => {
+      const api = h.api;
+      const p = api['entities.upsert'](U.u1, { entity_type: 'person', name: '赵磊' });
+      const said = { k: 'TA 说（2026-12-25）', v: '下个月搬去上海' };
+      const facts = () => api['entities.personCard'](U.u1, p.id).facts.map((f) => f.v);
+      api['entities.appendFact'](U.u1, p.id, { k: '生日', v: '3 月 5 日' });
+      api['entities.appendFact'](U.u1, p.id, said);
+      api['entities.appendFact'](U.u1, p.id, said);
+      expect(api['entities.takeBackFact'](U.u2, p.id, said)).toBe('gone');
+      expect([api['entities.takeBackFact'](U.u1, p.id, said), facts()]).toEqual(['restored', ['3 月 5 日', '下个月搬去上海']]);
+      expect(api['entities.takeBackFact'](U.u1, p.id, { ...said, v: '下个月搬去杭州' })).toBe('changed');
+      expect(api['entities.takeBackFact'](U.u1, p.id, said)).toBe('restored');
+      expect([api['entities.takeBackFact'](U.u1, p.id, said), facts()]).toEqual(['gone', ['3 月 5 日']]);
     });
 
     it('第一个参数是 store 的三个：契约写法与照旧传 null 的写法同一个结果（tasks 复盘抽取传 null）', async () => {
@@ -427,6 +568,11 @@ export function runContractSuite(label, makeEngine) {
       }
     });
 
+    it('asks.quietReason：最后那句话听着心情不好、或者在纠正智伴；平常的话和空的回 null（智伴先开口用）', () => {
+      const why = h.api['asks.quietReason'];
+      for (const [text, reason] of [['我今天好难过', 'low_mood'], ['你记错了，不是这样', 'correction'], ['明天几点开会', null], ['', null], [undefined, null]]) expect([text, why(text)]).toEqual([text, reason]);
+    });
+
     it('asks.openGuessCount：只给数；开关不是 on 回 0，没有推测回 0，不让推测 / 暂停记忆回 0（简报每周那一张，§5.4 E）', () => {
       const api = h.api;
       const prev = process.env.MEMORY_ASK_V2;
@@ -470,5 +616,7 @@ export function runContractSuite(label, makeEngine) {
 
     // 给 Gedo 世界的五个只读口（G1–G5）与出口扫描：用例在 ./world-reads-cases.mjs
     worldReadCases(() => ({ h, api: h.api, U }));
+    // 「等你确认」里记忆这一块：用例在 ./waiting-cases.mjs
+    waitingCases(() => ({ h, api: h.api, U }));
   });
 }

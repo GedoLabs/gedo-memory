@@ -19,7 +19,7 @@
  * 纯数据：只 import 本包的 schema 定义与整理器开关。
  */
 import {
-  MEMORY_EXTRACT_STRICT, MEMORY_EXTRACT_STRICT_V2, MEMORY_REVIEW_STRICT, MEMORY_REVIEW_STRICT_V2, MEMORY_RERANK_STRICT,
+  MEMORY_EXTRACT_STRICT, MEMORY_EXTRACT_STRICT_V2, MEMORY_REVIEW_STRICT, MEMORY_REVIEW_STRICT_V2, MEMORY_RERANK_STRICT, MEMORY_COMMAND_STRICT,
   MEMORY_EXTRACT_STRICT_X2, MEMORY_REVIEW_STRICT_X2, MEMORY_EXTRACT_STRICT_V2_X2, MEMORY_REVIEW_STRICT_V2_X2,
 } from './llm-strict.mjs';
 import { organizerEnabled, extractV2Enabled } from './src/memory/organizer.mjs';
@@ -92,6 +92,22 @@ export const llmTasks = deepFreeze(withName([
       required: ['is_request', 'pick'],
       properties: { is_request: { type: 'boolean' }, mode: { type: 'string' }, pick: { type: 'array' }, keep: { type: 'array' } },
     },
+    tier: 'free',
+  },
+  {
+    id: 'memory.command',
+    strictSchema: MEMORY_COMMAND_STRICT,
+    kind: 'perceive',
+    description: '记忆那几页的输入框：一句话 → 改哪一条的哪一格、写成什么（POST /v1/memory/command）',
+    // 和 task.command 同一条路由：Haiku 5.5，没注册就跳过，主链兜底
+    route: ['claude_fast', 'primary'],
+    options: { json: true, maxTokens: 1500 },
+    outputSchema: {
+      type: 'object',
+      required: ['kind', 'ops'],
+      properties: { kind: { type: 'string' }, ops: { type: 'array' }, candidates: { type: 'array' } },
+    },
+    viaText: true,
     tier: 'free',
   },
   {
@@ -374,12 +390,12 @@ export const llmTasks = deepFreeze(withName([
     tier: 'free',
   },
   {
-    // 存量元数据回填（MEMORY_LIFE_REDESIGN §8 M2）：一批记忆 → 性质 / 主语 / 地点
+    // 存量元数据回填（MEMORY_LIFE_REDESIGN §8 M2）：一批记忆 → 性质 / 主语 / 地点 / 说时间的原话
     id: 'memory.annotate.backfill',
     kind: 'perceive',
-    description: '一批记忆 → 性质 / 主语（你在不在场）/ 地点（存量元数据回填，MEMORY_LIFE_REDESIGN §8 M2）',
+    description: '一批记忆 → 性质 / 主语（你在不在场）/ 地点 / 说时间的原话（存量元数据回填，MEMORY_LIFE_REDESIGN §8 M2）',
     route: ['cheap', 'primary', 'gedo'],
-    options: { temperature: 0, json: true, maxTokens: 1800, noThink: true },
+    options: { temperature: 0, json: true, maxTokens: 2400, noThink: true },
     outputSchema: {
       type: 'object',
       required: ['items'],

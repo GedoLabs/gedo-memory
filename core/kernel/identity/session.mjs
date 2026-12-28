@@ -205,14 +205,15 @@ export function createSessionHelpers({ store, jwtSecret, inviteRequired, INVITE_
   // an email they don't control.
   /**
    * 第三方登录：认人 / 关联 / 建号，然后发会话（或转两步验证）。
+   * opts.invited：从某个分身页的专属邀请进来的（调用方核过），名额满时照样能建号，和邮箱验证码登录一样（12-26）。
    * opts.onCreated(user)：这次是新建的号时、在 onAccountCreated 之前调一次（account 用它记注册来源）；它抛了不拦登录。
    */
-  function sendSocialSession(res, verified, body, req = null, { onCreated = null } = {}) {
+  function sendSocialSession(res, verified, body, req = null, { onCreated = null, invited = false } = {}) {
     const r = resolveSocialLogin({
       store,
       verified,
       inviteCode: body?.invite_code,
-      requireInvite: inviteRequired(verified?.email_verified ? verified.email : undefined),
+      requireInvite: !invited && inviteRequired(verified?.email_verified ? verified.email : undefined),
       staticCodes: INVITE_CODES,
     });
     if (r.error) return sendJson(res, r.status, r.banned ? bannedBody(r.banned) : { error: r.error }, corsHeaders());

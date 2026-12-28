@@ -36,6 +36,8 @@ function empty() {
 export function normalizeUsage(raw) {
   const u = raw && typeof raw === 'object' ? raw : {};
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  // 第三方接入（connection-transport.mjs）算好的实际花费；别的端点没有这一格，形状不变
+  const cost = typeof u.own_cost_usd === 'number' ? { costUsd: u.own_cost_usd } : {};
 
   if (u.prompt_tokens != null || u.completion_tokens != null) {
     // OpenAI 形状：prompt_tokens 是总输入（含缓存命中），要把缓存那截减出来。
@@ -45,6 +47,7 @@ export function normalizeUsage(raw) {
       outputTokens: num(u.completion_tokens),
       cacheReadTokens: cacheRead,
       cacheWriteTokens: 0, // OpenAI 的隐式缓存不额外收费，无「写入」这一档
+      ...cost,
     };
   }
 
@@ -59,6 +62,7 @@ export function normalizeUsage(raw) {
     cacheReadTokens: num(u.cache_read_input_tokens),
     cacheWriteTokens: num(u.cache_creation_input_tokens),
     ...(oneHour > 0 ? { cacheWrite1hTokens: oneHour } : {}),
+    ...cost,
   };
 }
 
@@ -77,6 +81,7 @@ export function mergeWithinCall(acc, next) {
     cacheReadTokens: Math.max(acc.cacheReadTokens, next.cacheReadTokens),
     cacheWriteTokens: Math.max(acc.cacheWriteTokens, next.cacheWriteTokens),
     ...(oneHour > 0 ? { cacheWrite1hTokens: oneHour } : {}),
+    ...(acc.costUsd != null || next.costUsd != null ? { costUsd: Math.max(acc.costUsd || 0, next.costUsd || 0) } : {}),
   };
 }
 
@@ -124,6 +129,7 @@ export function createUsageAccumulator() {
       total.cacheReadTokens += n.cacheReadTokens;
       total.cacheWriteTokens += n.cacheWriteTokens;
       if (n.cacheWrite1hTokens) total.cacheWrite1hTokens = (total.cacheWrite1hTokens || 0) + n.cacheWrite1hTokens;
+      if (n.costUsd != null) total.costUsd = (total.costUsd || 0) + n.costUsd;
       calls += 1;
       const prompt = n.inputTokens + n.cacheReadTokens + n.cacheWriteTokens;
       if (prompt > maxPromptTokens) maxPromptTokens = prompt;

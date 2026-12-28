@@ -36,6 +36,7 @@ vi.mock('../../src/memory/embedding.mjs', () => ({
 const { getTask } = await import('../../src/llm/tasks.mjs');
 /** 旧 TASKS 的按 id 查表（适配器只给 getTask）。 */
 const TASKS = new Proxy({}, { get: (_t, id) => getTask(id) });
+await import('../helpers/ported-host.mjs');   // 夜里整理要看图鉴里哪几位标了「不让 AI 提起」，得先接上存储
 const { sanitizeProfilePatch, validateProfile, createDefaultSemanticMemory } = await import('../../src/memory/types.mjs');
 const { addEpisode, getProfile, updateProfile, wipeUserMemory } = await import('../../src/memory/memory-file.service.mjs');
 const { consolidateNightly } = await import('../../src/memory/consolidation.service.mjs');

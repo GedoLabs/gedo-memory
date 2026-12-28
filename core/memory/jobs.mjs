@@ -7,6 +7,7 @@
  *   memory.nightly           MEMORY_NIGHTLY_CRON   缺省 '0 3 * * *'          整理 / 巩固 / 画像刷新（旧 memory-nightly → runNightlyForAll）
  *   memory.weekly            MEMORY_WEEKLY_CRON    缺省 '0 4 * * 1'          周巩固（旧 memory-weekly）
  *   memory.quarterly         MEMORY_QUARTERLY_CRON 缺省 '0 5 1 1,4,7,10 *'   季度回顾（旧 memory-quarterly）
+ *   memory.portrait          MEMORY_PORTRAIT_CRON  缺省 '20 * * * *'         画像那段话：他说过哪里不对的，他自己那边的夜里照着重写（memory-portrait → runPortraitForAll）
  *   memory.import_janitor    IMPORT_JANITOR_CRON   缺省 '30 3 * * *'         导入候选 90 天兜底过期（旧 import-janitor 的后半；
  *                                                                           前半 sweepFinishedJobs 清的是队列的任务文件，队列归内核）
  *   memory.share_tag_sweep   MEMORY_SHARE_TAG_CRON 缺省 '*\/15 * * * *'      共享范围标签补打（旧 memory-share-tag-sweep，MEMORY_SHARE_TAG_MAX_CALLS 封顶，0＝关）
@@ -41,10 +42,14 @@ export function createJobs(host) {
   bindHost(host);
   const log = host.kernel?.log ?? console;
   const cron = (name, envName, fallback, run) => ({ name, schedule: env(envName, fallback), timezone: tz(), run });
+  // 起动那边接上以后，读记忆的几趟（nightly、weekly、quarterly、portrait、share_tag_sweep、reason_sweep、boot.entity_summaries）都要传
+  // { track: turns.track }：每个人的那一段记在他名下，注销时等它收完尾。这一层够不着 runtime。现在生产走旧 server.mjs，那边传了
+  // （收下导入的一批以后补的那两趟不是到点跑的：一样由起动那边叫一次 inbox.service 的 setWorkTracker(turns.track)）
   return [
     cron('memory.nightly', 'MEMORY_NIGHTLY_CRON', '0 3 * * *', () => MemoryJobs.runNightlyForAll()),
     cron('memory.weekly', 'MEMORY_WEEKLY_CRON', '0 4 * * 1', () => MemoryJobs.runWeeklyForAll()),
     cron('memory.quarterly', 'MEMORY_QUARTERLY_CRON', '0 5 1 1,4,7,10 *', () => MemoryJobs.runQuarterlyForAll()),
+    cron('memory.portrait', 'MEMORY_PORTRAIT_CRON', '20 * * * *', () => MemoryJobs.runPortraitForAll()),
     cron('memory.import_janitor', 'IMPORT_JANITOR_CRON', '30 3 * * *', () => {
       const captures = Store().expireImportCaptures(90);
       if (captures) log.info?.(`[import-janitor] expired ${captures} stale import captures`);

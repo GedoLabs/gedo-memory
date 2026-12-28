@@ -40,6 +40,7 @@ const ACTIVITY_TYPES = new Set([
   'person_dispatch_withdrawn', 'person_dispatch_accepted', 'person_dispatch_declined',
   'page_watch_update', 'persona_mail', 'persona_mail_paused',
   'support_reply', 'feedback_reward', 'push_test',
+  'companion_opening',              // 智伴有话说（首页的开场白）：不回也行，不亮红点
   'task_auto_closed',               // 自动标完成 / 收起了几件：已经发生，点开能撤回
 ]);
 

@@ -6,7 +6,7 @@
  * 对标的是 git 的 log / blame，但**不用 git 存**：删除仍按硬删定案，
  * 所以这里只记**事实**，不记**正文**——
  *   · 每条事件：{ at, op, episode_id, actor, origin?, fields?, supersedes?, superseded_by?, run_id?, fp?,
- *                 authority?, status?, fictional? }
+ *                 authority?, status?, fictional?, filed? }
  *   · 删除事件只留指纹前 8 位（与护照页「删了的」那张遗忘表同一口径），正文不进流水；
  *   · create 事件也带指纹（`episodeFingerprint` 本来就是 8 位）与三个非正文的枚举——authority、
  *     非 active 时的 status、虚构 / 世界来源的标记。主产品活跃账（AVATAR_WORLD_PRD §10.14.3）每晚
@@ -66,7 +66,7 @@ export function actorOfOrigin(writeOrigin) {
  * 值只留这些键自己的新值——都不是正文。
  */
 const LOGGED_FLAG_KEYS = Object.freeze([
-  'ai_excluded', 'impact_score', 'persona_audience', 'status', 'superseded_by',
+  'ai_excluded', 'outside_ai_excluded', 'impact_score', 'persona_audience', 'status', 'superseded_by',
   'dimensions', 'event_time', 'life_event', 'invalid_at', 'valid_at', 'expired_at', 'confirmed',
   // 分级存储（2026-10 §4.3）：层的升降要能在「这条记忆的经历」里看到；salience 是连续值、每晚重算，不进流水
   'tier', 'decay_class',
@@ -99,6 +99,7 @@ export function loggedFlagFields(patch = {}) {
  * @param {string} [ev.authority]  新建时：这条落库时的权威（memory/trust.mjs AUTHORITIES）
  * @param {string} [ev.status]     新建时：非 active 的状态（provisional / superseded …）
  * @param {boolean} [ev.fictional] 新建时：带虚构标签（FICTIONAL_TAGS）或来自世界
+ * @param {string[]} [ev.filed]    新建时：归到这几面是按正文里的字眼归的（dimension-classifier），不是谁选的
  * @returns {object|null} 写下的事件
  */
 export function recordChange(userId, ev = {}) {
@@ -119,6 +120,7 @@ export function recordChange(userId, ev = {}) {
       ...(ev.authority ? { authority: String(ev.authority) } : {}),
       ...(ev.status && ev.status !== 'active' ? { status: String(ev.status) } : {}),
       ...(ev.fictional ? { fictional: true } : {}),
+      ...(ev.filed?.length ? { filed: ev.filed.map(String) } : {}),
     };
     const file = fileOf(userId);
     const dir = path.dirname(file);

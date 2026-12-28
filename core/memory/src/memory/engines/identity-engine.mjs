@@ -21,11 +21,18 @@
  * app Store (goals/tasks); state comes from the State Engine.
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { Store } from '../../lib/store.mjs';
+import { dataPath } from '../../lib/data-dir.mjs';
+import { writeJsonAtomic } from '../../lib/fs-atomic.mjs';
+import { aiSharingDeclined } from '../../lib/ai-consent.mjs';
 import { getMemoryStore } from '../store/index.mjs';
+import { isMemoryPaused } from '../context-builder.mjs';
 import { computeState } from './state-engine.mjs';
 import { getLLMRouter } from '../../llm/router.mjs';
 import { outputLanguageDirective } from '../../lib/language.mjs';
+import { episodeFingerprint } from '../types.mjs';
 import { LABELS, dimLabel, langOf, identityText } from './i18n.mjs';
 
 const store = Store();
@@ -46,8 +53,8 @@ const round2 = (n) => Math.round(n * 100) / 100;
  * Compute a fresh identity version (rule-based, optionally LLM-refined), damp it
  * against the previous version, persist it, and return it.
  * @param {string} userId
- * @param {object} [opts] {useLLM=false, trigger='manual'}
- * @returns {Promise<object>} the new version record
+ * @param {object} [opts] {useLLM=false, trigger='manual'}  trigger 'said'＝他说过哪里不对、当晚专门来重写那段话：没写成就不落，回 null
+ * @returns {Promise<object|null>} the new version record
  */
 export async function computeIdentity(userId, { useLLM = false, trigger = 'manual' } = {}) {
   const profile = safe(() => memStore.getProfile(userId), {}) || {};
@@ -61,20 +68,27 @@ export async function computeIdentity(userId, { useLLM = false, trigger = 'manua
   const T = identityText(lang);
   const { model, confidence, evidence } = buildRuleModel({ profile, goals, tasks, episodes, state, L, T });
 
-  let method = 'rule';
+  let refined = null;
+  let heard = null;
   if (useLLM) {
     const lang = store.getSettings(userId)?.language;
-    const refined = await refineWithLLM({ model, profile, state, lang }).catch(() => null);
-    if (refined) { Object.assign(model, refined); method = 'llm'; }
+    heard = safe(() => remarks(userId), NO_REMARKS);
+    // 有一句撤掉了：上一版里还写着它，不给模型看，照剩下的几句重新写
+    const last = heard.taken.length ? undefined : safe(() => memStore.getLatestIdentity(userId), null)?.model?.summary;
+    refined = await refineWithLLM({ model, profile, state, lang, last, said: heard.said }).catch(() => null);
+    if (refined) Object.assign(model, refined);
+    if (trigger === 'said' && !refined?.summary) return null;
   }
 
   const prev = safe(() => memStore.getLatestIdentity(userId), null);
+  // 没写出新的一段（模型没答上来）：原来那段留着，不换成空的
+  model.summary ??= prev?.model?.summary ?? null;
   const { model: damped, changes } = applyDamping(prev?.model || null, model, confidence, prev?.confidence || null, L, T);
 
   const version = {
     version: (prev?.version || 0) + 1,
     computed_at: new Date().toISOString(),
-    method,
+    method: refined ? 'llm' : 'rule',
     trigger,
     model: damped,
     confidence,
@@ -85,6 +99,7 @@ export async function computeIdentity(userId, { useLLM = false, trigger = 'manua
     evidence_episode_ids: episodes.slice(0, 30).map(e => e.id).filter(Boolean),
   };
   memStore.appendIdentityVersion(userId, version);
+  if (refined?.summary) remarksWritten(userId, heard);
   return version;
 }
 
@@ -98,6 +113,82 @@ export async function getIdentity(userId) {
   const latest = safe(() => memStore.getLatestIdentity(userId), null);
   if (latest) return latest;
   return computeIdentity(userId, { useLLM: false, trigger: 'first_read' });
+}
+
+// ══════════════════════════════════════════════════════════════════
+//  他说过的：那段话哪里不对
+// ══════════════════════════════════════════════════════════════════
+//
+// 他说的那句是一条普通的记忆，正文在那儿。这里只记是哪几条、什么时候说的、照着哪个样子写进去过（wrote 是指纹），不留正文：
+//   data/memories/{uid}/identity/remarks.json  { items: [{ id, at, wrote? }] }  新的在前
+
+const KEEP_REMARKS = 20;
+/** 写进去过的，以后每次重写还带最近几句：不然下周再写，又照着老材料写回去了。没写过的都带。 */
+const USE_REMARKS = 5;
+const NO_REMARKS = { said: [], taken: [] };
+
+const remarksPath = (userId) => dataPath('memories', userId, 'identity', 'remarks.json');
+function readRemarks(userId) {
+  try { return JSON.parse(fs.readFileSync(remarksPath(userId), 'utf8')).items; } catch { return []; }
+}
+function writeRemarks(userId, items) {
+  fs.mkdirSync(path.dirname(remarksPath(userId)), { recursive: true });
+  writeJsonAtomic(remarksPath(userId), { items });
+}
+
+/** 记下他刚说的那句是哪条记忆。 */
+export function addRemark(userId, episodeId) {
+  writeRemarks(userId, [{ id: episodeId, at: new Date().toISOString() }, ...readRemarks(userId)].slice(0, KEEP_REMARKS));
+}
+
+/** 说过没有。只看账本，不读记忆：每个钟点对每个人都问一遍。 */
+export const hasRemarks = (userId) => readRemarks(userId).length > 0;
+
+/**
+ * 重写时要照着的几句，新的在前。改过的用现在那一版；删掉的、收起来的、标了「不让 AI 提起」的不算。
+ * waiting＝还没照着写过，或者写过以后又改了。taken＝写进去以后又撤掉的：那段话里还有它，要再写一次。
+ */
+function remarks(userId) {
+  const items = readRemarks(userId);
+  const now = items.length ? memStore.currentEpisodes(userId, items.map((x) => x.id)) : null;
+  if (!now) return NO_REMARKS;
+  const rows = items.map((x) => ({ ...x, ep: now.get(x.id) }));
+  const taken = rows.filter((x) => x.wrote && (!x.ep || x.ep.ai_excluded));
+  let used = 0;
+  const said = rows.filter(({ ep }) => ep && !ep.ai_excluded && ['active', 'provisional'].includes(ep.status || 'active'))
+    .map(({ id, at, wrote, ep }) => { const mark = episodeFingerprint('remark', ep.content_raw); return { id, at, mark, waiting: mark !== wrote, episode_id: ep.id, text: ep.content_raw }; })
+    .filter((x) => x.waiting || taken.length || (used += 1) <= USE_REMARKS);
+  return { said, taken };
+}
+/** 照着写成了，按写的时候看到的记：写着的那一会儿他又说的、又撤的，留给下一趟。 */
+function remarksWritten(userId, { said, taken }) {
+  const wrote = new Map([...said.map((x) => [x.id, x.mark]), ...taken.map((x) => [x.id, undefined])]);
+  const items = readRemarks(userId);
+  if (items.length) writeRemarks(userId, items.map((x) => (wrote.has(x.id) ? { ...x, wrote: wrote.get(x.id) } : x)));
+}
+
+/** 模型关着、他不让 AI 处理、记忆暂停着，都写不了。 */
+const canRewrite = (userId) => getLLMRouter().isAvailable() && !aiSharingDeclined(userId) && !isMemoryPaused(userId);
+
+/** 今晚要不要重写：有没照着写的，或者写进去的那句后来撤掉了。 */
+export function rewriteDue(userId) {
+  const { said, taken } = remarks(userId);
+  return (taken.length > 0 || said.some((x) => x.waiting)) && canRewrite(userId);
+}
+
+/**
+ * 说了、还没照着写的几句，都写进去了是 null。tonight＝今晚真会重写。
+ * @returns {{ tonight: boolean, items: Array<{ episode_id: string, text: string, at: string }> } | null}
+ */
+export function waitingRemarks(userId) {
+  const items = remarks(userId).said.filter((x) => x.waiting).map(({ episode_id, text, at }) => ({ episode_id, text, at }));
+  return items.length ? { tonight: canRewrite(userId), items } : null;
+}
+
+/** 给界面的那一份（GET /v1/memory/identity 与 /v1/memory/overview）：说了还没照着写的，多带一格 said；没有就和 getIdentity 一字不差。 */
+export async function identityForPage(userId) {
+  const said = waitingRemarks(userId);
+  return { ...await getIdentity(userId), ...(said ? { said } : {}) };
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -276,15 +367,16 @@ function applyDamping(prevModel, nextModel, nextConfidence, prevConfidence, L, T
   }
 
   // Lists: merge by label, accumulate evidence, record additions/removals.
+  // 上一版的标签先过 currentLabel：维度改过名的，按现在的叫法认。
   for (const field of ['strengths', 'weaknesses']) {
-    const { merged, added, removed } = mergeList(prevModel[field] || [], nextModel[field] || []);
+    const { merged, added, removed } = mergeList((prevModel[field] || []).map(it => ({ ...it, label: T.currentLabel(it.label) })), nextModel[field] || []);
     out[field] = merged;
     if (added.length) changes.push(T.listAdded(field, added.slice(0, 3)));
     if (removed.length) changes.push(T.listRemoved(field, removed.slice(0, 3)));
   }
 
   // goal_preferences (plain string list)
-  const prevGP = prevModel.goal_preferences || [];
+  const prevGP = (prevModel.goal_preferences || []).map(T.currentLabel);
   const nextGP = nextModel.goal_preferences || [];
   const addedGP = nextGP.filter(x => !prevGP.includes(x));
   if (addedGP.length) changes.push(T.goalPrefAdded(addedGP));
@@ -336,17 +428,17 @@ function dedupeByLabel(list) {
 //  Optional LLM refinement (strong model, low frequency)
 // ══════════════════════════════════════════════════════════════════
 
-function buildIdentityRefinePrompt(lang) {
+function buildIdentityRefinePrompt(lang, said, last) {
   return `你是一个用户人格建模助手。基于给定的"规则草稿"和用户的语义记忆，输出对用户的精炼理解。
 要求：
 - 不要编造证据之外的结论；
 - strengths/weaknesses 用更自然、具体的措辞（各 ≤5 条）；
 - summary：2-3 句话，描述"这个人是谁、正在成为什么样的人"，温和、具体、不夸张。
-只输出 JSON：{"strengths":["..."],"weaknesses":["..."],"summary":"..."}
+${said.length ? `- said 是本人看过上一版${last ? '（last_summary）' : ''}以后说的，新的在前，on 是哪天说的：三样都照他说的改，和别的材料对不上时以他说的为准；直接写成改好以后的样子，不要写他说过什么、改了什么。\n` : ''}只输出 JSON：{"strengths":["..."],"weaknesses":["..."],"summary":"..."}
 ${outputLanguageDirective(lang)}`;
 }
 
-async function refineWithLLM({ model, profile, state, lang }) {
+async function refineWithLLM({ model, profile, state, lang, last, said }) {
   const router = getLLMRouter();
   if (!router?.isAvailable?.()) return null;
 
@@ -360,10 +452,11 @@ async function refineWithLLM({ model, profile, state, lang }) {
     goal_preferences: model.goal_preferences,
     dimensions: Object.fromEntries(Object.entries(sm.dimensions || {}).map(([k, v]) => [k, v?.summary]).filter(([, v]) => v)),
     momentum: state?.momentum?.trend_label,
+    ...(said.length ? { last_summary: last, said: said.map(({ at, text }) => ({ on: at.slice(0, 10), text })) } : {}),
   };
 
   const res = await router.chat([
-    { role: 'system', content: buildIdentityRefinePrompt(lang) },
+    { role: 'system', content: buildIdentityRefinePrompt(lang, said, last) },
     { role: 'user', content: JSON.stringify(draft) },
   ], { json: true, temperature: 0.4, maxTokens: 700 });
 
@@ -383,4 +476,4 @@ async function refineWithLLM({ model, profile, state, lang }) {
   return Object.keys(refined).length ? refined : null;
 }
 
-export default { computeIdentity, getIdentity };
+export default { computeIdentity, getIdentity, identityForPage, addRemark, hasRemarks, rewriteDue, waitingRemarks };

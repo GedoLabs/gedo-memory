@@ -13,7 +13,7 @@
  */
 import { Store } from '../src/lib/store.mjs';
 import { port, hasPort } from '../src/_host/binding.mjs';
-import { captureMemory, findExistingMemory } from '../src/memory/capture.mjs';
+import { captureMemory, findExistingMemory, turnEvidence, withSavedRow } from '../src/memory/capture.mjs';
 import { routeCount } from '../src/memory/provisional-write.mjs';
 import { normalizeTags } from '../src/memory/types.mjs';
 import { recallOwnEpisodes } from '../src/memory/recall.mjs';
@@ -22,6 +22,9 @@ import { applyForget } from '../src/memory/forget-request.mjs';
 import { numericDualWriteEnabled, recordLinesFor } from '../src/memory/record-link.mjs';
 import { normalizePreference, preferenceSuggestPayload } from '../src/memory/life-preferences.mjs';
 import { suggestProcedure } from '../src/memory/procedures.mjs';
+import { snapshotResult } from './snapshot-card.mjs';
+import { sourceItems } from './source-items.mjs';
+import { locLabel } from '../ops/pointed.mjs';
 
 const store = Store();
 
@@ -31,14 +34,7 @@ export const ARCHIVE_TOOL_TOTAL_CHARS = 2400;
 export const ARCHIVE_TOOL_DEFAULT_ITEMS = 5;
 export const ARCHIVE_TOOL_MAX_ITEMS = 8;
 
-/** 档案块的位置 → 一个短标记（给模型引用用，语言中立）：p. 3 / pp. 3–5 / slide 4 / sheet: Budget（旧 5243–5250，原样）。 */
-export function locLabel(loc) {
-  if (!loc || !loc.kind) return null;
-  if (loc.kind === 'sheet') return `sheet: ${loc.from}${loc.to ? ` – ${loc.to}` : ''}`;
-  const span = loc.to && loc.to !== loc.from ? `${loc.from}–${loc.to}` : `${loc.from}`;
-  if (loc.kind === 'slide') return `slide${loc.to && loc.to !== loc.from ? 's' : ''} ${span}`;
-  return `${loc.to && loc.to !== loc.from ? 'pp.' : 'p.'} ${span}`;
-}
+export { locLabel };
 
 /**
  * 暂停长期记忆时两个记忆工具的回法：说明白是暂停，不是没有。`success` 照各自「空结果」时的口径
@@ -51,6 +47,16 @@ export function memoryPausedResult({ success }) {
     paused: true,
     message: '长期记忆暂停中，这一轮不读记忆。',
     next_hint: '用户暂停了长期记忆。别说「没找到」或「不记得」，告诉用户记忆暂停中，要用就去设置里打开。',
+  };
+}
+
+/** 暂停长期记忆时写记忆的工具的回法：如实说没记，别让模型说「记住了」。 */
+export function memoryPausedWriteResult() {
+  return {
+    success: false,
+    paused: true,
+    message: '长期记忆暂停中，这条没有保存。',
+    next_hint: '用户暂停了长期记忆，这期间不记新的。照实说这条没记下，要记就去设置里打开；不要说「我记住了」。',
   };
 }
 
@@ -79,43 +85,38 @@ async function snapshotStats(userId, opts) {
   if (typeof ctxPort?.insightStats !== 'function') {
     throw new Error('@gedo/memory: host.ports.context.insightStats is not provided (show_snapshot week / month needs the old store.getInsightStats shape)');
   }
-  return ctxPort.insightStats(userId, opts);
+  const stats = await ctxPort.insightStats(userId, opts);
+  // 提供方还没建好时回 null：抛，不拿一排 0 当真
+  if (!stats) throw new Error('@gedo/memory: host.ports.context.insightStats returned nothing');
+  return stats;
 }
 
 /**
- * 用真实数据构建一张 snapshot 卡（tool-driven，供 show_snapshot 用）：统计口径与
- * 复盘/洞察一致（getInsightStats），today 走当日任务；数字由后端算，不让模型估。（旧 4915–4942；三处读数换成 await，端口可能是异步的）
+ * show_snapshot 那张卡要的数：统计口径与复盘/洞察一致（getInsightStats），today 走当日任务；数字由后端算，不让模型估。
+ *（旧 4915–4942；取数换成 await，端口可能是异步的。）怎么拼在 ./snapshot-card.mjs，旧树用的是同一份。
  */
-export async function buildSnapshotCard(userId, period) {
+async function snapshotFacts(userId, period) {
   const p = period === 'today' ? 'today' : period === 'month' ? 'month' : 'week';
-  const stats = [];
-  let summary = '';
-
+  const lang = store.getSettings(userId)?.language;
+  // 在推的目标：只数顶层的，和目标页一致
+  const goals = ((await store.listGoals(userId)) || []).filter(g => g.status === 'active' && (g.level ?? 'objective') === 'objective').length;
   if (p === 'today') {
-    const today = (await store.listTodayTasks(userId)) || [];
-    const done = today.filter(t => t.status === 'done').length;
-    const activeGoals = ((await store.listGoals(userId)) || [])
-      .filter(g => g.status === 'active' && (g.level ?? 'objective') === 'objective').length;
-    stats.push({ label: '今日完成', value: `${done}/${today.length}` });
-    stats.push({ label: '进行中目标', value: activeGoals });
-    summary = today.length ? `今天完成了 ${done}/${today.length} 个任务。` : '今天还没有安排任务。';
-  } else {
-    const s = await snapshotStats(userId, { periodType: p === 'month' ? 'monthly' : 'weekly' });
-    stats.push({ label: '完成任务', value: `${s.completedTasks}/${s.totalTasks}` });
-    stats.push({ label: '完成率', value: s.completionRate, unit: '%' });
-    stats.push({ label: '活跃目标', value: s.activeGoals });
-    if (s.newMemories) stats.push({ label: '新增记忆', value: s.newMemories });
-    summary = `本${p === 'month' ? '月' : '周'}完成 ${s.completedTasks} 项任务（完成率 ${s.completionRate}%），${s.activeGoals} 个目标进行中。`;
+    const rows = ((await store.listTodayTasks(userId)) || []).filter(t => !t.awaiting); // 等你验收的不算进今天的件数
+    return { period: p, lang, goals, today: { done: rows.filter(t => t.status === 'done').length, total: rows.length } };
   }
-
-  return { card_type: 'snapshot', variant: 'inline', period: p, stats, summary };
+  return { period: p, lang, goals, stats: await snapshotStats(userId, { periodType: p === 'month' ? 'monthly' : 'weekly' }) };
 }
+
+/** 旧 opts.userText（这一轮用户的原话）：运行时的 ctx 不带消息正文，调用方经 hints.memory.userText 递。没递的话，「忘掉」只按 turnId 对原文层，记下的一条没有原话可留。 */
+const saidIn = (ctx) => (typeof ctx.hints?.memory?.userText === 'string' ? ctx.hints.memory.userText : null);
 
 // ── 九个执行体：(args, ctx, env) → 结果；env = { log } ─────────────────────────
 
 /** 旧 2613–2664。 */
 export function captureMemoryTool(args, ctx, { log }) {
   const userId = ctx.userId;
+  const clientCards = ctx.mode?.clientCards;   // 这一端说自己会画哪几种新卡
+  if (isMemoryPaused(userId)) return memoryPausedWriteResult();
   // v2 B5：旧层 item + 四层 episode 双写走 captureMemory 单入口（互链 id，embed-on-write）
   const type = args.type || 'important_info';
   // 模型交来的 tags 不保证是数组（schema 不被强制）—— 这里钳一次，
@@ -127,16 +128,17 @@ export function captureMemoryTool(args, ctx, { log }) {
   if (existing) {
     routeCount('memory', 'dropped_dup_tool');
     const ep = existing.episode || null;
-    return {
+    return withSavedRow({
       success: true,
       duplicate: true,
       memoryId: ep?.legacy_item_id || ep?.id || existing.capture?.memory_item_id || null,
       captureId: existing.capture?.id || null,
       // 撞上的是不让 AI 提起的那条：不把它的正文交回模型
-          memory: ep && !ep.ai_excluded ? { id: ep.legacy_item_id || ep.id, content_raw: ep.content_raw, tags: ep.tags, type: ep.type } : null,
+      memory: ep && !ep.ai_excluded ? { id: ep.legacy_item_id || ep.id, content_raw: ep.content_raw, tags: ep.tags, type: ep.type } : null,
       message: '这条之前已经记过了，没有再存一遍。',
-    };
+    }, { clientCards, what: 'already', episode: ep });
   }
+  const evidence = turnEvidence(saidIn(ctx), { conversationId: ctx.conversationId, turnId: ctx.turnId });
   const { item, episode } = captureMemory({
     store, userId,
     type,
@@ -144,6 +146,7 @@ export function captureMemoryTool(args, ctx, { log }) {
     tags,
     source: 'chat',
     writeOrigin: 'chat_tool',    // 模型主动调工具写的：可撤销但没经用户确认
+    evidence,
     contentStruct: { summary: args.content?.slice(0, 80) },
     reminderDate: args.reminder_date || null,
     onEpisodeError: (e) => log.error('[ConversationService] addEpisode error:', e),
@@ -167,7 +170,7 @@ export function captureMemoryTool(args, ctx, { log }) {
       kind: 'memory', status: 'saved',
       payload: { type, content: args.content, tags },
       confidence: 0.9, confidence_explicit: false,
-      importance: 'high',
+      importance: 'high', evidence,
       episode_id: episode?.id || null,
       memory_item_id: item.id,
     });
@@ -175,13 +178,13 @@ export function captureMemoryTool(args, ctx, { log }) {
   } catch (e) {
     log.error('[ConversationService] capture_memory undo-token error:', e);
   }
-  return {
+  return withSavedRow({
     success: true,
     memoryId: item.id,
     captureId,
     memory: { id: item.id, content_raw: item.content_raw, tags: item.tags, type: item.type },
     message: '已记进记忆',
-  };
+  }, { clientCards, what: 'saved', episode, captureId });
 }
 
 /** 旧 3116–3186。档案层 O1：模型主动检索资料原文。零 LLM（archiveSearch 是嵌入+关键词的确定性打分），因此不耗智能点，与 chips 路径同口径。 */
@@ -241,12 +244,7 @@ export async function personalArchiveSearchTool(args, ctx, { log }) {
     card: {
       card_type: 'source_card',
       query: q,
-      items: excerpts.slice(0, 4).map((e) => ({
-        source_id: e.source_id,
-        title: e.source,
-        snippet: String(e.text || '').slice(0, 120),
-        open_url: e.open_url,
-      })),
+      items: sourceItems(excerpts),   // 同一份命中几段并成一份
     },
     // archiveSearch 命中预算护栏时挂 truncated（不可枚举，显式取）。
     ...(hits.truncated ? { partial_scan: true } : {}),
@@ -265,17 +263,11 @@ export async function getSourceExcerptTool(args, ctx) {
   const meta = SourceStore.getSource(userId, sid);
   // 归属由 getSource 保证（它只在这个用户的目录里找）——拿别人的 id 来只会是 null
   if (!meta) return { success: false, message: '找不到这份资料（可能已被删除）。' };
-  // 与档案检索同一道闸（信任面 V3 §7 K-1）：这是模型主动读档，敏感资料只在用户
-  // 自己圈定时才进上下文。此前检索那一步挡住了，这一步没挡——模型只要拿到（或猜到）
-  // source_id 就能把整份敏感资料展开出来。
-  const { mayProcessWithAI } = await import('../src/memory/source-privacy.mjs');
-  if (!mayProcessWithAI(meta)) {
-    return { success: false, message: '这份资料被标为敏感，不能由你主动读取；用户在对话里圈定它时才会给你。' };
-  }
-  // 导入的编程会话：只出记忆候选，原文不展开给模型（AI_CODING_SESSIONS_IMPORT_SPEC §7 第 2 条）
-  if (SourceStore.isCodingSessionSource(meta)) {
-    return { success: false, message: '这是导入的编程会话，原文不作参考；用你已有的记忆回答。' };
-  }
+  // 与档案检索同一道闸（信任面 V3 §7 K-1）：不发给模型的资料，检索不出、展开不出，用户指着它问也不给正文
+  //（../ops/pointed.mjs）。写给用户看的就是「不发给模型」，要放行得他自己在这份资料上点。
+  // 导入的编程会话只出记忆候选，原文也不展开（AI_CODING_SESSIONS_IMPORT_SPEC §7 第 2 条）。
+  const why = SourceStore.closedToAi(meta);
+  if (why) return { success: false, message: SourceStore.CLOSED_TO_AI_SAY[why] };
   const limit = Math.max(1, Math.min(6, Number(args.limit) || 3));
   const q = String(args.query || '').trim().toLowerCase();
   let chunks = [];
@@ -362,11 +354,9 @@ export function forgetMemoryTool(args, ctx) {
   if (!ids.length) {
     return { success: false, error: 'no_memory_ids', message: '先用 search_memory 找到要忘的那几条，再把它们的 id 传进来。' };
   }
-  // 旧 opts.userText（这一轮用户的原话）：运行时的 ctx 不带消息正文，调用方经 hints.memory.userText 递；没递就只按 turnId 对原文层
-  const userText = typeof ctx.hints?.memory?.userText === 'string' ? ctx.hints.memory.userText : null;
   const { capture, items } = applyForget({ id: userId }, {
     episodeIds: ids, conversationId: ctx.conversationId || null, turnId: ctx.turnId || null,
-    requestText: userText || null, origin: 'chat_tool',
+    requestText: saidIn(ctx) || null, origin: 'chat_tool',
   });
   if (!capture) {
     return { success: false, empty: true, message: '没有找到这几条记忆（可能已经忘掉或删掉了）。' };
@@ -386,18 +376,13 @@ export function forgetMemoryTool(args, ctx) {
 /** 旧 2838–2847。 */
 export async function showSnapshotTool(args, ctx) {
   // 路线 B：快照数字由后端按真实数据算，不再靠模型手写 snapshot 围栏（那会编数字）。
-  const card = await buildSnapshotCard(ctx.userId, args.period);
-  return {
-    success: true,
-    card,
-    message: '已展示真实状态快照',
-    next_hint: '快照卡片已用真实数据渲染给用户。回复保持 1-2 句点评，不要把卡片里的数字再抄一遍。',
-  };
+  return snapshotResult(await snapshotFacts(ctx.userId, args.period));
 }
 
 /** 旧 2390–2418。生活偏好（G18）：进确认收件箱，不直接写画像。 */
 export function suggestPreferenceTool(args, ctx) {
   const userId = ctx.userId;
+  if (isMemoryPaused(userId)) return memoryPausedWriteResult();
   const accepted = normalizePreference(args?.key, args?.value, { quote: args?.quote });
   if (!accepted.ok) {
     return { success: false, message: `这条偏好没记下：${accepted.reason}`,

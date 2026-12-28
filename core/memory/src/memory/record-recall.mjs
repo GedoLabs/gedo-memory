@@ -154,7 +154,7 @@ export async function indexRecord(userId, record) {
     if (!text) return false;
     const hash = sourceHash(text);
     if (vectors.hashes(userId).get(record.id) === hash) return false;
-    const vec = await embedText(text);
+    const vec = await embedText(text, { owner: userId });
     if (!vec) return false;
     // 嵌入那一下可能跨过一次删除：落向量前确认记录还在，别留孤儿
     const still = await store.getRecord(userId, record.id);
@@ -256,7 +256,7 @@ export async function reindexRecords(userId, { dryRun = false, batch = REINDEX_B
   for (let i = 0; i < todo.length; i += step) {
     const slice = todo.slice(i, i + step);
     try {
-      const vecs = await embedTextBatch(slice.map((x) => x.text));
+      const vecs = await embedTextBatch(slice.map((x) => x.text), { owner: userId });
       const entries = [];
       slice.forEach((x, k) => {
         if (vecs[k]) entries.push({ id: x.record.id, vector: vecs[k], meta: { ...embeddingMeta(x.text, vecs[k]), source_hash: x.hash } });

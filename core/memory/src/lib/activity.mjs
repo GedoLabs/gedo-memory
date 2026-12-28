@@ -18,7 +18,7 @@ export function backfillLastActive() {
  *   传了 opts.users → 还回调用方传进来的那一行（同一个对象）；不在那批里的丢掉（与旧树「只从 rows 里挑」同）；
  *   没传 → 端口给行就原样还，给 id 就还 `{ id }`——引擎只用 id。
  * 没有 id 的项丢掉（与旧树 `if (!u?.id) continue` 同）。
- * @param {string} jobName 旧树 JOB_POLICY 的键（'memory-nightly' / 'review-extract' / 'memory-tiers' / 'memory-organize' / 'memory-weekly' / 'memory-quarterly'）
+ * @param {string} jobName 旧树 JOB_POLICY 的键（'memory-nightly' / 'review-extract' / 'memory-tiers' / 'memory-organize' / 'memory-weekly' / 'memory-quarterly' / 'memory-portrait'）
  * @param {{ now?: Date, users?: object[]|null }} [opts]
  * @returns {object[]}
  */

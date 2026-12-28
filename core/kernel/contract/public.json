@@ -2,7 +2,7 @@
  "$comment": "内核的契约面（实测）：旧文件按 kernelSubOf 分到子模块，列出被别的模块 import 的符号与消费方。第 1 轮搬入按原名导出；由 scripts/modular/scaffold.mjs --kernel 重算。",
  "head": "404c748f",
  "generated": "2026-11-03",
- "totalSymbols": 379,
+ "totalSymbols": 381,
  "submodules": {
   "comms": {
    "files": {
@@ -798,6 +798,20 @@
      {
       "symbol": "REQUIRE_INVITE",
       "consumers": [
+       "app"
+      ]
+     },
+     {
+      "symbol": "requireInviteNow",
+      "consumers": [
+       "account",
+       "app"
+      ]
+     },
+     {
+      "symbol": "openRegMaxUsersNow",
+      "consumers": [
+       "account",
        "app"
       ]
      }
@@ -3259,6 +3273,8 @@
   "canonicalEmail": "identity:identity/ban.mjs",
   "findBannedByEmail": "identity:identity/ban.mjs",
   "isAccountBannedError": "identity:identity/ban.mjs",
-  "isBanned": "identity:identity/ban.mjs"
+  "isBanned": "identity:identity/ban.mjs",
+  "requireInviteNow": "identity:http/registration-gate.mjs",
+  "openRegMaxUsersNow": "identity:http/registration-gate.mjs"
  }
 }

@@ -23,7 +23,7 @@ import path from 'node:path';
 import { writeJsonAtomic, writeFileAtomic } from '../lib/vault-fs.mjs';
 import { randomId, nowIso } from '../lib/crypto.mjs';
 import { dataPath } from '../lib/data-dir.mjs';
-import { normalizePrivacyLevel } from './source-privacy.mjs';
+import { mayProcessWithAI, normalizePrivacyLevel } from './source-privacy.mjs';
 import { removeRawForSource } from './raw-layer.mjs';
 
 const DATA_DIR = dataPath('memories');
@@ -58,7 +58,7 @@ export const ACTIVE_SOURCE_STATUSES = new Set(['queued', 'fetching', 'parsing', 
  * 与前端那条管线时间线，而嵌入根本不在管线主路径上了。null = 还没分块（无索引可谈）。
  *   pending     已分块待补嵌      indexing 正在补
  *   ready       全部块都有向量    partial  有块没补上（夜间 vector-janitor 会续）
- *   unavailable 没配嵌入 provider（自托管常态；不能显示成永不完成的「索引中」）
+ *   unavailable 没配嵌入 provider（自托管常态；不能显示成永不完成的「索引中」），或者这份不发给模型
  */
 export const INDEX_STATES = ['pending', 'indexing', 'ready', 'partial', 'unavailable'];
 
@@ -138,6 +138,34 @@ export function isPublishedOrigin(meta) {
  */
 export function isCodingSessionSource(meta) {
   return meta?.type === 'chat_export' && CODING_PLATFORMS.includes(meta?.platform);
+}
+
+/**
+ * 这份资料里写的字现在能不能拿给模型参考。能＝null；不能时回为什么：
+ *   coding     导入的编程会话（见上）
+ *   sensitive  标了敏感，他没有放行
+ *   off        他关掉了「发给模型」
+ * 凡是把资料里的字交给模型的（正文、分块、从它抄来的那段原文），都问这一句；他自己在界面上看不问。
+ * 提取和算向量另说：编程会话照样提取，那两步只看 mayProcessWithAI。
+ */
+export function closedToAi(meta) {
+  if (isCodingSessionSource(meta)) return 'coding';
+  if (mayProcessWithAI(meta)) return null;
+  return meta.privacy_level === 'sensitive' ? 'sensitive' : 'off';
+}
+
+const NOT_SENT = '这份资料不发给模型（标了敏感，或者用户关掉了），用户指着它问也不给你。照实说你看不到里面写的；要让你看，得用户自己在这份资料里允许。';
+/** 关着的，回给模型的那句话。 */
+export const CLOSED_TO_AI_SAY = Object.freeze({ coding: '这是导入的编程会话，原文不作参考；用你已有的记忆回答。', sensitive: NOT_SENT, off: NOT_SENT });
+
+/** 一次里每份资料只看一眼：回 (source_id) => 关没关。没写来源的、来源已经删了的，不算关。 */
+export function closedSourcesOf(userId) {
+  const seen = new Map();
+  return (id) => {
+    if (!id) return false;
+    if (!seen.has(id)) seen.set(id, closedToAi(getSource(userId, id)) !== null);
+    return seen.get(id);
+  };
 }
 
 /**
@@ -307,9 +335,9 @@ export function updateSource(userId, sourceId, patch = {}) {
   // 第一次导完（到 done / review）那一刻：夜里读懂认「上一次以后新导入的这几包」（MEMORY_UNDERSTANDING_LOOP §4.5，P1b）
   if ((rest.status === 'done' || rest.status === 'review') && !meta.ingested_at) meta.ingested_at = meta.updated_at;
   writeMeta(userId, sourceId, meta);
-  // 这条来源的状态或进度变了（导入在跑、办完了）：开着事件流的记忆页据此刷新，
+  // 这条来源的状态、进度或里面的待办变了（导入在跑、办完了、在别处答了）：开着事件流的记忆页据此刷新，
   // 不用再每 2.5 秒问一遍。
-  if ('status' in rest || progress || stats) noticeChanged(userId, 'sources');
+  if ('status' in rest || 'todos' in rest || progress || stats) noticeChanged(userId, 'sources');
   return meta;
 }
 
@@ -382,9 +410,9 @@ export function readChunks(userId, sourceId) {
   }
 }
 
-/** 对外 API 形状（meta 即公开形状，这里留一层以便未来裁剪内部字段）。 */
+/** 对外 API 形状（meta 即公开形状，这里留一层以便裁剪内部字段）。里面的待办（todos）不随它出去：还要问的那几件由详情接口单独给。 */
 export function toPublicSource(meta) {
   if (!meta) return null;
-  const { user_id: _uid, ...pub } = meta;
+  const { user_id: _uid, todos: _todos, ...pub } = meta;
   return pub;
 }

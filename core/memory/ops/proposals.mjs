@@ -17,7 +17,7 @@ export const RECEIPT_STATUSES = Object.freeze(['pending', 'confirmed', 'rejected
 
 const L = {
   zh: {
-    fix: '更正', year: '年份', place: '地点', was: (v) => `（原来 ${v}）`,
+    fix: '更正', year: '年份', month: '时间', place: '地点', was: (v) => `（原来 ${v}）`,
     period: '经历', kinds: { residence: '住在', school: '就读', work: '工作', stage: '阶段' }, form: '用工形式', forms: { regular: '正式员工', fixed_term: '固定期限合同', dispatch: '劳务派遣', self_employed: '自雇' }, to: '至', now: '至今',
     basics: '基础事实', card: (n) => `建议为「${n}」建一张图鉴卡`, sep: '：', list: '、',
     fields: { birth: '出生', birthplace: '出生地', hometown: '长大的地方', call_me: '称呼', family: '家里有谁', gender: '性别', marital: '婚姻状况', siblings: '兄弟姐妹', parents_city: '父母住在' },
@@ -25,7 +25,7 @@ const L = {
     marital: { single: '单身', partnered: '恋爱中', married: '已婚', divorced: '离婚', widowed: '丧偶' },
   },
   en: {
-    fix: 'Correction', year: 'Year', place: 'Place', was: (v) => ` (was ${v})`,
+    fix: 'Correction', year: 'Year', month: 'Date', place: 'Place', was: (v) => ` (was ${v})`,
     period: 'Timeline', kinds: { residence: 'Lived in', school: 'Studied at', work: 'Worked at', stage: 'Stage' }, form: 'Employment type', forms: { regular: 'Permanent', fixed_term: 'Fixed-term', dispatch: 'Agency', self_employed: 'Self-employed' }, to: 'to', now: 'now',
     basics: 'Basic facts', card: (n) => `Suggest a card for "${n}"`, sep: ': ', list: ', ',
     fields: { birth: 'Born', birthplace: 'Birthplace', hometown: 'Grew up in', call_me: 'Call me', family: 'Family', gender: 'Gender', marital: 'Marital status', siblings: 'Siblings', parents_city: 'Parents live in' },
@@ -33,7 +33,7 @@ const L = {
     marital: { single: 'Single', partnered: 'In a relationship', married: 'Married', divorced: 'Divorced', widowed: 'Widowed' },
   },
   ja: {
-    fix: '訂正', year: '年', place: '場所', was: (v) => `（元は ${v}）`,
+    fix: '訂正', year: '年', month: '時期', place: '場所', was: (v) => `（元は ${v}）`,
     period: '経歴', kinds: { residence: '住んでいた', school: '在学', work: '勤務', stage: '段階' }, form: '雇用形態', forms: { regular: '正社員', fixed_term: '有期契約', dispatch: '派遣', self_employed: '自営' }, to: '〜', now: '現在',
     basics: '基本情報', card: (n) => `「${n}」のカードを作る提案`, sep: '：', list: '、',
     fields: { birth: '生まれ', birthplace: '出生地', hometown: '育った場所', call_me: '呼び方', family: '家族', gender: '性別', marital: '婚姻状況', siblings: 'きょうだい', parents_city: '両親の住まい' },
@@ -109,13 +109,16 @@ export function periodCandidate({ period, targetId = null, origin = 'world', ref
 }
 
 /**
- * 改一条已有情节的年份或地点（世界开发方案 §4.5「给记忆车道的需求」，11-27）。世界只给到年；地点给到城或街区。
- * 年份：四位、1900 到今年，不是就抛（调用方转成 invalid）。
+ * 改一条已有情节的时间或地点（世界开发方案 §4.5「给记忆车道的需求」，11-27）。时间给到年，或给到月（12-22：
+ * 整理时推出来的多半是今年的事，错的是月份，只改得了年就改不对）；地点给到城或街区。
+ * 年份：四位、1900 到今年；到月的 YYYY-MM、不晚于这个月。不是就抛（调用方转成 invalid）。回 'YYYY' 或 'YYYY-MM'。
  */
-export function correctionYear(eventTime, nowYear = new Date().getUTCFullYear()) {
-  if (!eventTime || typeof eventTime !== 'object') throw new Error('event_time must be { value: YYYY, precision: year }');
+export function correctionYear(eventTime, nowYear = new Date().getUTCFullYear(), nowMonth = new Date().toISOString().slice(0, 7)) {
+  if (!eventTime || typeof eventTime !== 'object') throw new Error('event_time must be { value: YYYY, precision: year } or { value: YYYY-MM, precision: month }');
   const y = String(eventTime.value ?? '').trim();
-  if (!/^\d{4}$/.test(y) || (eventTime.precision != null && eventTime.precision !== 'year')) throw new Error('event_time must be { value: YYYY, precision: year }');
+  const month = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(y) && (eventTime.precision == null || eventTime.precision === 'month');
+  if (month) { if (Number(y.slice(0, 4)) < 1900 || y > nowMonth) throw new Error('month out of range'); return y; }
+  if (!/^\d{4}$/.test(y) || (eventTime.precision != null && eventTime.precision !== 'year')) throw new Error('event_time must be { value: YYYY, precision: year } or { value: YYYY-MM, precision: month }');
   if (Number(y) < 1900 || Number(y) > nowYear) throw new Error('year out of range');
   return y;
 }
@@ -124,12 +127,12 @@ export const episodePlace = (ep) => (ep?.life_event?.place && typeof ep.life_eve
 const lc = (v) => String(v ?? '').trim().toLowerCase();
 const samePlace = (a, b) => Boolean(a && b) && ((a.city && b.city && lc(a.city) === lc(b.city)) || (!a.city && !b.city && lc(a.name) === lc(b.name) && (a.country ?? null) === (b.country ?? null)));
 /**
- * 要改的那几样（和现在一样的那一样不算）：{ event_time?: { value, precision: 'year' }, place?: { name, city, country, entity_id: null } }。
+ * 要改的那几样（和现在一样的那一样不算；比到你给的那一档）：{ event_time?: { value, precision: 'year' | 'month' }, place?: { name, city, country, entity_id: null } }。
  * place 是已经归一好的（真引擎按记忆认城的那一套，假实现照收）。空对象＝都一样（already）。
  */
 export function correctionChange(ep, { year = null, place = null } = {}) {
   const out = {};
-  if (year && String(ep?.event_time?.value ?? '').slice(0, 4) !== year) out.event_time = { value: year, precision: 'year' };
+  if (year && String(ep?.event_time?.value ?? '').slice(0, year.length) !== year) out.event_time = { value: year, precision: year.length > 4 ? 'month' : 'year' };
   if (place && !samePlace(episodePlace(ep), place)) out.place = place;
   return out;
 }
@@ -148,8 +151,8 @@ export function correctionCandidate({ episodeId, change, prev = {}, excerpt = ''
   const t = L[langKey(lang)] || L.zh;
   const parts = [];
   if (change.event_time) {
-    const was = prev.event_time?.value ? String(prev.event_time.value).slice(0, 4) : null;
-    parts.push(`${t.year}${t.sep}${change.event_time.value}${was ? t.was(was) : ''}`);
+    const was = prev.event_time?.value ? String(prev.event_time.value).slice(0, change.event_time.value.length) : null;
+    parts.push(`${change.event_time.value.length > 4 ? t.month : t.year}${t.sep}${change.event_time.value}${was ? t.was(was) : ''}`);
   }
   if (change.place) {
     const was = prev.place?.name || prev.place?.city || null;

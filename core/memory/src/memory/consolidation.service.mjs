@@ -29,15 +29,26 @@ const {
 } = getMemoryStore();
 import { LIFE_DIMENSIONS, sanitizeProfilePatch } from './types.mjs';
 import { ENTITY_TYPES, ENTITY_SUGGEST_MAX_EVIDENCE, isNonPersonRelationship, keepPeopleRelationships } from './entity-registry.mjs';
+import { mentionsName } from './entity-usage.mjs';
 import { classifyDimensions } from './dimension-classifier.mjs';
 import { Store } from '../lib/store.mjs';
 import { guardedProfileWrite } from './profile-guard.mjs';
+import { isClosedOutside } from './closed-outside.mjs';
+import { hiddenPeople, keepHiddenPeople, withoutHiddenPeople } from './hidden-people.mjs';
 // 建议文案随账号语言（i18n 默认英文原则）；与回合后的被动记录抽取共用一处
 import { recordSuggestContent } from '../records/suggest-copy.mjs';
 
 const libStore = Store();
 
 const CONSOLIDATION_BATCH_SIZE = 30;
+
+/**
+ * 对外面的 AI 关上的那几条不写进画像：画像是给外面看的那份的来源，写进去就成了转述，再也认不出来（closed-outside.mjs）。
+ * 智伴不受影响：它从记忆里照样找得到，工作记忆、建卡和记录的建议也照旧用全部。
+ */
+function splitClosed(episodes) {
+  return { open: episodes.filter((ep) => !isClosedOutside(ep)), keptOut: episodes.filter(isClosedOutside).map((ep) => ep.id) };
+}
 
 // ── System Prompts ────────────────────────────────────────────────
 
@@ -97,7 +108,7 @@ const SEMANTIC_CONSOLIDATION_PROMPT = `你是一个 PCP（持续认知画像）�
 
 规则：
 1. 保留已有信息，除非新记忆明确否定旧信息
-2. 发现矛盾时，不要覆写旧值，而是在 conflicts 数组中记录冲突
+2. 发现矛盾时，不要覆写旧值，而是在 conflicts 数组中记录冲突；evidence 必须是支撑该字段变更的记忆原句（可摘录），禁止塞整批记忆或无关字段的句子；没有对口原句就不要报这条 conflict
 3. 仅当 impact > 0.7 的事件才加入 milestone_events
 4. 新增从记忆中推断出的技能、特质、模式
 5. 各维度 summary 简洁有力（一两句话）
@@ -198,13 +209,14 @@ export async function consolidateNightly(userId, options = {}) {
   }
 
   const router = getLLMRouter();
+  const { open, keptOut } = splitClosed(episodes);
   let profileUpdated = false;
   let changesSummary = '';
   let conflictsDetected = 0;
 
-  if (router.isAvailable()) {
+  if (open.length && router.isAvailable()) {
     try {
-      const result = await consolidateSemanticMemory(userId, episodes, router);
+      const result = await consolidateSemanticMemory(userId, open, router);
       profileUpdated = result.updated;
       changesSummary = result.summary;
       conflictsDetected = result.conflictsDetected || 0;
@@ -215,7 +227,7 @@ export async function consolidateNightly(userId, options = {}) {
   }
 
   // Mark episodes
-  markEpisodesConsolidated(userId, episodes.map(ep => ep.id));
+  markEpisodesConsolidated(userId, episodes.map(ep => ep.id), { keptOut });
 
   if (profileUpdated) {
     updateProfile(userId, { last_consolidated: new Date().toISOString() });
@@ -381,9 +393,10 @@ export async function consolidateFull(userId, options = {}) {
     };
   }
 
-  let result;
+  const { open, keptOut } = splitClosed(episodes);
+  let result = { updated: false, summary: 'Profile unchanged', conflictsDetected: 0 };
   try {
-    result = await consolidateSemanticMemory(userId, episodes, router);
+    if (open.length) result = await consolidateSemanticMemory(userId, open, router);
   } catch (error) {
     console.error('[Consolidation:full] Semantic consolidation failed:', error.message);
     return { success: false, level: 'full', summary: error.message };
@@ -392,7 +405,7 @@ export async function consolidateFull(userId, options = {}) {
   // 顺带刷新工作记忆（近期 episodes）
   try { await consolidateWorkingMemory(userId, episodes.slice(0, 20), router); } catch { /* best-effort */ }
 
-  markEpisodesConsolidated(userId, episodes.map(ep => ep.id));
+  markEpisodesConsolidated(userId, episodes.map(ep => ep.id), { keptOut });
   if (result.updated) updateProfile(userId, { last_consolidated: new Date().toISOString() });
 
   // 图鉴自动建卡建议（确认制，永不抛错）。
@@ -428,16 +441,6 @@ const ENTITY_SUGGEST_MIN_MENTIONS = 2;
 const ENTITY_EVIDENCE_WINDOW = 500;
 /** 你拒过（或收下又撤销）的建卡建议，多久之内不再提。 */
 const ENTITY_SUGGEST_DECLINE_COOLDOWN_DAYS = 180;
-
-/**
- * 这条碎片提到这个名字了吗（`key` 已小写）。中文按子串；纯拉丁字母 / 数字的名字要求词边界——
- * 否则「Al」会数进每一条带 also 的碎片，「Mia」会数进 Miami。
- */
-function mentionsName(text, key) {
-  if (!/^[a-z0-9 .'-]+$/.test(key)) return text.includes(key);
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`).test(text);
-}
 
 /**
  * 这个名字的建卡建议你最近拒过吗。
@@ -533,7 +536,8 @@ export async function suggestEntities(userId, episodes = [], { maxLines = CONSOL
   for (const [key, sug] of suggestions) {
     try {
       if (libStore.matchEntityByName(userId, sug.name)) continue; // already carded
-      const episodeIds = haystacks.filter((h) => mentionsName(h.text, key)).map((h) => h.id);
+      const says = mentionsName(key);
+      const episodeIds = haystacks.filter((h) => says(h.text)).map((h) => h.id);
       const count = sug.declared ? Math.max(episodeIds.length, ENTITY_SUGGEST_MIN_MENTIONS) : episodeIds.length;
       if (count < ENTITY_SUGGEST_MIN_MENTIONS) continue;
       if (entitySuggestionDeclined(userId, sug.name)) continue;
@@ -745,7 +749,9 @@ function coreIdentityForModel(ci) {
 }
 
 async function consolidateSemanticMemory(userId, episodes, router) {
-  const profile = getProfile(userId);
+  // 标了「不让 AI 提起」的人不在给它看的名单里；它交回整张名单，那几位要放回去（下面写之前）
+  const hidden = hiddenPeople(libStore.listCardsAndKept(userId));
+  const profile = withoutHiddenPeople(getProfile(userId), hidden);
 
   const currentProfile = {
     core_identity: coreIdentityForModel(profile.core_identity),
@@ -780,15 +786,20 @@ async function consolidateSemanticMemory(userId, episodes, router) {
   }
 
   // Handle conflicts
+  // 原话只挂「这条字段变更」的 evidence，禁止把本批 episode 全文贴到每条 conflict 上
+  // （否则无关字段会共用同一段原话，收件箱看起来像两件独立的事有因果）。
   let conflictsDetected = 0;
   if (parsed.conflicts?.length > 0) {
     for (const conflict of parsed.conflicts) {
+      const evidence = typeof conflict.evidence === 'string' && conflict.evidence.trim()
+        ? conflict.evidence.trim().slice(0, 500)
+        : null;
       addConflict(userId, {
         field: conflict.field,
         old_value: conflict.old_value,
         new_value: conflict.new_value,
-        old_evidence: conflict.evidence || null,
-        new_evidence: episodeTexts.slice(0, 200),
+        old_evidence: null,
+        new_evidence: evidence,
       });
       conflictsDetected++;
     }
@@ -796,7 +807,7 @@ async function consolidateSemanticMemory(userId, episodes, router) {
 
   // Apply updates (skip conflicting fields)
   const conflictFields = new Set((parsed.conflicts || []).map(c => c.field));
-  const patch = {};
+  let patch = {};
   let updated = false;
 
   if (parsed.core_identity) {
@@ -817,6 +828,7 @@ async function consolidateSemanticMemory(userId, episodes, router) {
   }
 
   if (updated) {
+    patch = keepHiddenPeople(patch, getProfile(userId), hidden);
     // 重要的人要是人（G11）：模型写进「重要关系」的公司、学校、产品去掉（图鉴里同名的卡是机构 / 地点 / 物 / 事的，也去掉）
     const cardOf = (name) => libStore.matchEntityByName(userId, name);
     if (Array.isArray(patch.core_identity?.key_relationships)) patch.core_identity.key_relationships = keepPeopleRelationships(patch.core_identity.key_relationships, { cardOf });
@@ -825,7 +837,7 @@ async function consolidateSemanticMemory(userId, episodes, router) {
     const { dropped } = sanitizeProfilePatch(patch);
     if (dropped.length) console.warn(`[Consolidation] semantic: dropped invalid field(s): ${dropped.join(', ')}`);
     // 写前快照 + 误删形状守卫（O3 / C9）：模型交回「瘦身版」时，被删的几处原样留着，改动进待确认
-    guardedProfileWrite(userId, patch, { source: 'consolidation.semantic' });
+    guardedProfileWrite(userId, patch, { source: 'consolidation.semantic', read: episodes.map((ep) => ep.id) });
   }
 
   return {
@@ -887,9 +899,10 @@ export function consolidateRuleBased(userId) {
   }
 
   const profile = getProfile(userId);
+  const { open, keptOut } = splitClosed(episodes);
   let profileChanged = false;
 
-  for (const ep of episodes) {
+  for (const ep of open) {
     // Extract skills from tags
     for (const tag of ep.tags || []) {
       if (tag.startsWith('skill:')) {
@@ -961,10 +974,10 @@ export function consolidateRuleBased(userId) {
       core_identity: profile.core_identity,
       semantic_memory: profile.semantic_memory,
       last_consolidated: new Date().toISOString(),
-    }, { source: 'consolidation.rules' });
+    }, { source: 'consolidation.rules', read: episodes.map((ep) => ep.id) });
   }
 
-  markEpisodesConsolidated(userId, episodes.map(ep => ep.id));
+  markEpisodesConsolidated(userId, episodes.map(ep => ep.id), { keptOut });
 
   appendConsolidationLog(userId, {
     level: 'rule_based',

@@ -94,6 +94,8 @@ export function normalizeEventTime(input) {
     approximate: input.approximate === undefined ? precision !== 'day' : Boolean(input.approximate),
     // 终点（§3.2，「2010 到 2015 年在深圳」）：只在给了、且不早于起点时落键——历史行与没有终点的输出逐字节不变。
     ...(end ? { end } : {}),
+    // 整理时从正文里推的（12-22，when-phrase.mjs），你没点过头：世界标「推测」。你自己改时间时拿掉（memory-file.service setEpisodeFlag）。
+    ...(input.guessed === true && value ? { guessed: true } : {}),
   };
 }
 
@@ -129,14 +131,14 @@ function normalizeSubject(input) {
   };
 }
 
-/** 地点：形状同 life_event.place（城与国家由调用方查表补；这里只钳形状）。 */
+/** 地点：形状同 life_event.place（城与国家由调用方查表补；这里只钳形状）。by: 'you'＝你自己改的或点头的（12-22）；没有这一项＝整理的。 */
 function normalizeEpisodePlace(input) {
   if (!input || typeof input !== 'object') return null;
   const name = typeof input.name === 'string' ? input.name.trim().slice(0, 120) : '';
   if (!name) return null;
   const city = typeof input.city === 'string' && input.city.trim() ? input.city.trim().slice(0, 120) : null;
   const countryRaw = typeof input.country === 'string' ? input.country.trim().toUpperCase() : '';
-  return { name, city, country: /^[A-Z]{2}$/.test(countryRaw) ? countryRaw : null, entity_id: input.entity_id ? String(input.entity_id) : null };
+  return { name, city, country: /^[A-Z]{2}$/.test(countryRaw) ? countryRaw : null, entity_id: input.entity_id ? String(input.entity_id) : null, ...(input.by === 'you' ? { by: 'you' } : {}) };
 }
 
 /**

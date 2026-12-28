@@ -66,15 +66,20 @@ export function gapRefIn(text) {
 /** 「聊聊」里说停（「别问了」也算，在聊聊里它的意思是这一段停下，不是关掉对话里顺带问）。 */
 export const TALK_END_RE = /先到这|就到这|到这里吧|够了|不聊了|聊到这|结束吧|\b(?:that['’]s enough|enough for now|let['’]s stop|stop here|i['’]m done)\b|ここまで|もういい|終わりにし/i;
 
+/** 这句话听着该先别打扰：心情不好，或者刚纠正过智伴。都不是回 null。智伴先开口（chat 的 contract/opening.mjs）也用它。 */
+export function quietReason(text) {
+  const t = String(text ?? '');
+  return LOW_MOOD_RE.test(t) ? 'low_mood' : CORRECTION_RE.test(t) ? 'correction' : null;
+}
+
 /**
  * 这一轮对话里不顺带问的理由；可以问回 null。
  * deep＝深究档的长任务；low_mood＝心情不好；correction＝刚纠正过；new_user＝头三段对话（只对熟悉度还在「初识」的人）。
  */
 export function chatSkipReason({ text = '', mode = null, percent = 100, seen = [], conv = null } = {}) {
   if (mode?.model === 'deep') return 'deep';
-  const t = String(text ?? '');
-  if (LOW_MOOD_RE.test(t)) return 'low_mood';
-  if (CORRECTION_RE.test(t)) return 'correction';
+  const quiet = quietReason(text);
+  if (quiet) return quiet;
   const first = Array.isArray(seen) ? seen.slice(0, ASK_LIMITS.first_conversations) : [];
   const inFirst = first.length < ASK_LIMITS.first_conversations || (conv != null && first.includes(String(conv)));
   if (percent < ASK_LIMITS.new_user_percent && inFirst) return 'new_user';

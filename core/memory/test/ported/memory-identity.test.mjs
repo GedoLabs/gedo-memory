@@ -14,7 +14,7 @@
 import { describe, it, expect, afterAll } from 'vitest';
 import { Store } from '../helpers/ported-host.mjs';
 import { computeIdentity, getIdentity } from '../../src/memory/engines/identity-engine.mjs';
-import { updateProfile, getIdentityVersions, getLatestIdentity, wipeUserMemory } from '../../src/memory/memory-file.service.mjs';
+import { appendIdentityVersion, updateProfile, getIdentityVersions, getLatestIdentity, wipeUserMemory } from '../../src/memory/memory-file.service.mjs';
 
 const U = `identity-test-${Date.now()}`;
 // 断言中文标签 → 账号语言必须显式设 zh（同 memory-state.test.mjs 的理由：
@@ -41,7 +41,7 @@ describe('P3 Identity Engine', () => {
     expect(v1.version).toBe(1);
     expect(v1.changes).toContain('首次建立人格模型');
     expect(v1.model.strengths.some(s => s.label.includes('事业'))).toBe(true);
-    expect(v1.model.weaknesses.some(w => w.label.includes('拖延') || w.label.includes('成长'))).toBe(true);
+    expect(v1.model.weaknesses.some(w => w.label.includes('拖延') || w.label.includes('学习'))).toBe(true);
     expect(v1.model.growth_stage).toBeTruthy();
     expect(v1.model.decision_style).toBeTruthy();
     expect(typeof v1.confidence.overall).toBe('number');
@@ -66,5 +66,31 @@ describe('P3 Identity Engine', () => {
     const before = getLatestIdentity(U).model.growth_stage;
     const v = await computeIdentity(U, { useLLM: false });
     expect(v.model.growth_stage).toBe(before);
+  });
+
+  // 2026-12-23：八维的「成长」改叫「学习」。标签原文存在上一版里，合并按标签认同一条
+  it('改过名的维度：上一版存着的旧标签按新叫法认，不会新旧并排；自由标签不动', async () => {
+    updateProfile(U, {
+      semantic_memory: { dimensions: { growth: { summary: '在读书', self_score: 3, skills: ['写作', '阅读'] } }, failure_learnings: [], milestone_events: [] },
+    });
+    const prev = getLatestIdentity(U);
+    appendIdentityVersion(U, {
+      ...prev, version: prev.version + 1,
+      model: {
+        ...prev.model,
+        strengths: [{ label: '成长（写作、阅读）', evidence_count: 4 }, { label: '成长型团队管理', evidence_count: 3 }],
+        weaknesses: [{ label: '成长待加强', evidence_count: 2 }],
+        goal_preferences: ['成长'],
+      },
+    });
+    const { model, changes } = await computeIdentity(U, { useLLM: false });
+    const strengths = model.strengths.map(s => s.label);
+    expect(strengths).toContain('学习（写作、阅读）');
+    expect(strengths).toContain('成长型团队管理');
+    expect(strengths).not.toContain('成长（写作、阅读）');
+    expect(model.strengths.find(s => s.label === '学习（写作、阅读）').evidence_count).toBeGreaterThan(4);
+    expect(model.weaknesses.map(w => w.label)).toContain('学习待加强');
+    expect(model.weaknesses.map(w => w.label)).not.toContain('成长待加强');
+    expect(changes.join()).not.toContain('学习');
   });
 });

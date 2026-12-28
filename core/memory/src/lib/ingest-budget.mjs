@@ -53,7 +53,7 @@ export function getChunkUsage(userId, now = Date.now()) {
   let hour = 0;
   let month = 0;
   for (const e of events) {
-    if (e.feature !== EXTRACT_FEATURE) continue;
+    if (e.feature !== EXTRACT_FEATURE || e.source === 'router') continue;   // 路由出口的账（任务名也叫 memory.extract）不是块数
     const n = Number(e.llm_calls) || 0;
     if (n <= 0) continue;
     if (e.billing_period === period) month += n;
@@ -142,7 +142,7 @@ function retryAfterMs(userId, now) {
   const since = now - HOUR_MS;
   let earliest = Infinity;
   for (const e of events) {
-    if (e.feature !== EXTRACT_FEATURE) continue;
+    if (e.feature !== EXTRACT_FEATURE || e.source === 'router') continue;   // 路由出口的账（任务名也叫 memory.extract）不是块数
     const t = Date.parse(e.created_at || '');
     if (Number.isFinite(t) && t >= since && t < earliest) earliest = t;
   }

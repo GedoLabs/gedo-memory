@@ -28,6 +28,7 @@ import { Store } from '../lib/store.mjs';
 import { getMemoryStore } from './store/index.mjs';
 import { getLLMRouter } from '../llm/router.mjs';
 import { aiSharingDeclined } from '../lib/ai-consent.mjs';
+import { isMemoryPaused } from './context-builder.mjs';
 import { entityTypeLabel, factKeyLabel } from './entity-registry.mjs';
 import { outputLanguageDirective } from '../lib/language.mjs';
 
@@ -112,6 +113,8 @@ export async function generateFor(userId, entityId, { force = false, episodes, r
   // 主人拒绝过把数据交给第三方 AI（lib/ai-consent.mjs）：整个人都不进。显式按 userId 查，
   // 不靠请求上下文——这里多半是防抖定时器或启动补跑在调，不在谁的请求里。
   if (aiSharingDeclined(userId)) return null;
+  // 暂停了记忆：自己跑的都不读，恢复以后夜里补上；他点「重新生成」的照办
+  if (!force && isMemoryPaused(userId)) return null;
 
   const input = buildInput(userId, entity, { episodes });
   const hash = computeSourceHash(input);
@@ -197,17 +200,18 @@ export async function flushDirty() {
 /** 补齐一个用户：缺总结 / 上次失败 / 素材指纹失配的卡逐张生成（串行）。 */
 /**
  * @param {string} userId
- * @param {{ router?: object }} [opts] router 供测试注入 stub —— 不注入时
+ * @param {{ router?: object, signal?: AbortSignal }} [opts] router 供测试注入 stub —— 不注入时
  *   测试环境 LLM 不可用，本函数会在第一行返回 0，**整个循环体从不执行**
- *   （空卡跳过这类逻辑因此对测试透明，加守卫时才发现）。
+ *   （空卡跳过这类逻辑因此对测试透明，加守卫时才发现）。signal：注销时叫停，写完手上这张就停。
  */
-export async function sweep(userId, { router } = {}) {
+export async function sweep(userId, { router, signal } = {}) {
   if (!router && (!llmEnabled() || !getLLMRouter()?.isAvailable?.())) return 0;
   const entities = store.listEntities(userId).filter((e) => e.ai_excluded !== true && e.name);
-  if (!entities.length) return 0;
+  if (!entities.length || isMemoryPaused(userId)) return 0;
   const episodes = getMemoryStore().listEpisodes(userId, { limit: 500 }); // 每用户读一次
   let generated = 0;
   for (const e of entities) {
+    if (signal?.aborted) break;
     const input = buildInput(userId, e, { episodes });
     if (!hasSummarySubstance(input)) continue;   // 空卡不写，见 hasSummarySubstance
     const hash = computeSourceHash(input);
@@ -219,12 +223,13 @@ export async function sweep(userId, { router } = {}) {
   return generated;
 }
 
-/** 全量补跑（启动错峰调用）。逐用户 best-effort，失败不阻断。 */
-export async function sweepAll() {
+/** 全量补跑（启动错峰调用）。逐用户 best-effort，失败不阻断。track：每个人的那一段先记在他名下再动手，注销时要等它。 */
+export async function sweepAll({ track = (_userId, work) => work } = {}) {
   const users = (store.listAllUsers?.() ?? []).filter((u) => u && u.id);
   let total = 0;
   for (const u of users) {
-    try { total += await sweep(u.id); }
+    const stop = new AbortController();
+    try { total += await track(u.id, Promise.resolve().then(() => sweep(u.id, { signal: stop.signal })), stop); }
     catch (e) { console.error(`[entity-summary] sweep ${u.id}:`, e?.message); }
   }
   if (total) console.log(`[entity-summary] backfill generated ${total} summaries`);

@@ -125,7 +125,7 @@ test('minutesOfDayInTz：按时区取当日分钟；非法时区回落 UTC；午
   assert.equal(minutesOfDayInTz(new Date('2026-07-14T00:00:00Z'), 'UTC'), 0);   // en-GB 的 24:00 归零防御
 });
 
-test('设置页露哪些开关：卡点 / 关怀 / 记忆的生产者停了不露；DAILY_BRIEF_ENABLED=false 藏简报；世界只在云端 hook 说这个人能进时露；hook 抛不露', () => {
+test('设置页露哪些开关：卡点 / 关怀 / 记忆的生产者停了不露；智伴先开口的开关跟着「智伴主动找你」走、不在这张单子里；DAILY_BRIEF_ENABLED=false 藏简报；世界只在云端 hook 说这个人能进时露；hook 抛不露', () => {
   _resetCloudHooks();
   try {
     assert.deepEqual(availableNotificationCategories({}), ['brief', 'task', 'reflection', 'visitor', 'account']);

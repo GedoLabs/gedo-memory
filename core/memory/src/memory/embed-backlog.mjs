@@ -24,6 +24,7 @@
 
 import { embedText, isEmbeddingAvailable, activeEmbeddingModel, isCurrentChunkVector } from './embedding.mjs';
 import { getSource, updateSource, readChunks, saveChunks, listSources } from './source-store.mjs';
+import { mayProcessWithAI } from './source-privacy.mjs';
 
 /** 单批并发（对齐 vector-janitor 的 CHUNK_CONCURRENCY，别把本地 GPU 打满）。 */
 const EMBED_BATCH = 4;
@@ -92,14 +93,17 @@ function markRemainingPartial() {
 
 /**
  * 给单个来源补齐缺失 / 维度陈旧的块向量。幂等：跑第二遍无事可做。
+ * 关着的（标了敏感、关掉了「发给模型」）一块都不送，算到一半关掉的下一批起不送：向量服务可以是外面的，
+ * 这份向量也只给「按内容搜」用，那条路本来就不收它。放开的时候接着补（PATCH /v1/memory/sources/:id）。
  * @returns {Promise<{embedded:number, pending:number, state:string, unreachable:boolean}>}
  */
 export async function embedSourceChunks(userId, sourceId) {
   const noop = { embedded: 0, pending: 0, state: 'ready', unreachable: false };
-  if (!getSource(userId, sourceId)) return noop;   // 排队期间来源已被删
+  const meta = getSource(userId, sourceId);
+  if (!meta) return noop;   // 排队期间来源已被删
 
-  if (!isEmbeddingAvailable()) {
-    // 未配置嵌入 provider（自托管常态）。这里绝不能标「索引中」——那是一个永远
+  if (!isEmbeddingAvailable() || !mayProcessWithAI(meta)) {
+    // 未配置嵌入 provider（自托管常态），或者这份不发给模型。这里绝不能标「索引中」——那是一个永远
     // 不会完成的进度条，比不显示更糟。
     updateSource(userId, sourceId, { index_state: 'unavailable' });
     return { ...noop, state: 'unavailable' };
@@ -128,9 +132,9 @@ export async function embedSourceChunks(userId, sourceId) {
     sinceFlush = 0;
   };
 
-  for (let i = 0; i < todo.length; i += EMBED_BATCH) {
+  for (let i = 0; i < todo.length && mayProcessWithAI(getSource(userId, sourceId)); i += EMBED_BATCH) {
     const window = todo.slice(i, i + EMBED_BATCH);
-    const vecs = await Promise.all(window.map((j) => embedText(chunks[j].text)));
+    const vecs = await Promise.all(window.map((j) => embedText(chunks[j].text, { owner: userId })));
     let got = 0;
     vecs.forEach((v, k) => {
       if (Array.isArray(v) && v.length) { chunks[window[k]].embedding = v; chunks[window[k]].embedding_model = model; embedded += 1; got += 1; }

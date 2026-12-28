@@ -87,6 +87,14 @@ test('模型能力表：强制 tool_choice / effort / preserved thinking / 服�
   assert.equal(supportsEffort('claude-sonnet-4-5'), false);
   assert.equal(hasPreservedThinking('claude-opus-5-5'), true);
   assert.equal(hasPreservedThinking('claude-sonnet-5-5'), false);
+  // 5.6：强制 tool_choice 400；历史校验对所有账号强制，所以 Sonnet 也要声明绑定；思考关不掉
+  for (const m of ['claude-sonnet-5-6', 'claude-opus-5-6']) {
+    assert.equal(supportsForcedToolChoice(m), false, m);
+    assert.equal(hasPreservedThinking(m), true, m);
+    assert.equal(supportsEffort(m), true, m);
+    assert.equal(thinkingOffParam(m, 'low'), null, m);
+    withEnv({}, () => assert.equal(wantsServerFallback(m), true, m));
+  }
   withEnv({}, () => {
     assert.equal(wantsServerFallback('claude-sonnet-5-5'), true);
     assert.equal(wantsServerFallback('claude-haiku-5-5'), false);

@@ -118,10 +118,10 @@ export function gradeOf(text) {
   }
   return null;
 }
-/** 那件事在哪个月（只认到月以内的 event_time：日、月、季、学期）。学年跨年的地方要靠它分清是哪一学年。 */
+/** 那件事在哪个月（只认到月以内的 event_time：日、月、季、学期；整理时推的不算，推测不当锚点）。学年跨年的地方要靠它分清是哪一学年。 */
 export function eventMonthOf(ep) {
   const t = ep?.event_time;
-  if (!t?.value || !['day', 'month', 'season', 'term'].includes(t.precision)) return null;
+  if (!t?.value || t.guessed === true || !['day', 'month', 'season', 'term'].includes(t.precision)) return null;
   const m = /^\d{4}-(\d{2})/.exec(t.value);
   return m ? Number(m[1]) : null;
 }
@@ -139,9 +139,9 @@ export function stageStartsFor(cell, year, n, month) {
 export const OTHER_PERSON = /女儿|儿子|孩子|闺女|弟弟|妹妹|哥哥|姐姐|老婆|老公|妻子|丈夫|\bmy (?:son|daughter|kid|child|children|brother|sister|wife|husband)\b|息子|娘が|娘は|子ども|子供/i;
 const SAID_MAX = 40;
 
-/** 那件事是哪一年：碎片的 event_time，没有就取句子里唯一的一个年份（两个以上不猜）。 */
+/** 那件事是哪一年：碎片的 event_time（整理时推的不算），没有就取句子里唯一的一个年份（两个以上不猜）。 */
 export function eventYearOf(ep, text, nowYear) {
-  const v = yearOf(ep?.event_time?.value);
+  const v = ep?.event_time?.guessed === true ? null : yearOf(ep?.event_time?.value);
   if (v) return v;
   const ys = [...new Set([...text.matchAll(/(?<!\d)((?:19|20)\d{2})(?!\d)/g)].map((m) => Number(m[1])))].filter((y) => y >= 1930 && y <= nowYear);
   return ys.length === 1 ? ys[0] : null;

@@ -304,6 +304,22 @@ function weekdayIndexInTz(date, timeZone) {
 }
 
 /**
+ * 图标上的数由谁给：缺省是没读的通知数。登记时说了 `badge: 'waiting'` 的设备（1.0 的 App）要的是「等你确认」的数，
+ * 那个数由组合里的 chat 递进来（内核不认识它）。没人递就还是没读的通知数；递了、这一次算不出来，就不写，手机上留着原来那个。
+ * @param {null | ((userId: string) => Promise<number|null>)} fn
+ */
+let badgeSource = null;
+export function setBadgeSource(fn) { badgeSource = typeof fn === 'function' ? fn : null; }
+
+async function badgesFor(userId, devices) {
+  const unread = store().countUnreadNotifications(userId);
+  if (!badgeSource || !devices.some((d) => d.badge === 'waiting')) return unread;
+  let waiting = null;
+  try { waiting = await badgeSource(userId); } catch (e) { console.warn('[push] badge source failed:', e?.message || e); }
+  return (d) => (d.badge === 'waiting' ? waiting : unread);
+}
+
+/**
  * 组装 Expo push 消息（导出供测试）。sensitive → 通用标题、不带正文。
  *
  * 折叠（§6.4）：collapseId 默认 = category（iOS 替换已展示通知 + 在途合并；
@@ -315,6 +331,8 @@ function weekdayIndexInTz(date, timeZone) {
  * 手表上的镜像通知原样继承这些按钮，这正是 P0 不写一行 watchOS 代码的支点。
  * 客户端未注册同名 category 时 iOS 静默忽略，老版本 App 不受影响。
  * 通知说了不挂按钮的（见 actionSetOf）整个字段不下发。
+ *
+ * @param {{ badge?: number | ((device: object) => number|null) }} [opts]  按设备给的回 null＝这一条不写图标上的数
  */
 export function buildPushMessages(ntf, devices, { badge = 0 } = {}) {
   const lang = normalizeLang(ntf.language);
@@ -322,13 +340,14 @@ export function buildPushMessages(ntf, devices, { badge = 0 } = {}) {
   const sensitive = Boolean(ntf.sensitive) || sealedPlaceholder(ntf.title) || sealedPlaceholder(ntf.body);
   const collapseKey = collapseKeyFor(ntf);
   const actionSet = actionSetOf(ntf);
+  const badgeOf = typeof badge === 'function' ? badge : () => badge;
   return devices.map(d => ({
     to: d.credentials?.token,
     title: sensitive ? GENERIC_PUSH_TITLE[lang] : ntf.title,
     ...(sensitive || !ntf.body ? {} : { body: ntf.body }),
     data: { ntf_id: ntf.id, ...(ntf.payload || {}) },
     sound: 'default',
-    badge,
+    ...(Number.isFinite(badgeOf(d)) ? { badge: badgeOf(d) } : {}),
     channelId: ANDROID_CHANNELS.includes(ntf.category) ? ntf.category : 'default',
     collapseId: collapseKey,
     ...(actionSet ? { categoryId: actionSet } : {}),
@@ -382,8 +401,7 @@ export async function deliverNotification({ notificationId, userId }, { transpor
 
   const receiptItems = [];
   if (expoDevices.length) {
-  const badge = store().countUnreadNotifications(userId);
-  const messages = buildPushMessages(ntf, expoDevices, { badge });
+  const messages = buildPushMessages(ntf, expoDevices, { badge: await badgesFor(userId, expoDevices) });
   const tickets = await transport.sendPushMessages(messages); // 抛错 → pg-boss 重试
 
   tickets.forEach((ticket, i) => {
@@ -423,6 +441,9 @@ export async function deliverNotification({ notificationId, userId }, { transpor
   return { sent, failed: total - sent };
 }
 
+/** 点开落到哪一处要用的几格（哪天的简报、哪份复盘、哪条待办、哪条对话）。别的不带：桌面这一路没有用到。 */
+const LANDING_KEYS = ['params', 'taskId', 'review_id', 'conversation_id', 'message_id'];
+
 /**
  * 桌面拉取项定形（服务端唯一定形点：sensitive 通用文案、折叠 tag、路由白名单）。
  * GET /v1/push/desktop-pending 调用；客户端零文案/零门控逻辑。
@@ -433,6 +454,7 @@ export function collectDesktopPending(userId, deviceRowId) {
     const lang = normalizeLang(ntf.language);
     const sensitive = Boolean(ntf.sensitive) || sealedPlaceholder(ntf.title) || sealedPlaceholder(ntf.body);
     const collapseKey = collapseKeyFor(ntf);
+    const landing = LANDING_KEYS.filter((k) => ntf.payload?.[k]).map((k) => [k, ntf.payload[k]]);
     return {
       delivery_id: delivery.id,
       ntf_id: ntf.id,
@@ -441,6 +463,7 @@ export function collectDesktopPending(userId, deviceRowId) {
       ...(sensitive || !ntf.body ? {} : { body: ntf.body }),
       route: typeof ntf.payload?.route === 'string' && ntf.payload.route.startsWith('/')
         ? ntf.payload.route : '/pending',
+      ...(landing.length ? { payload: Object.fromEntries(landing) } : {}),
       tag: collapseKey,
       created_at: delivery.created_at,
     };

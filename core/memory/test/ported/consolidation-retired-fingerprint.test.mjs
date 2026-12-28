@@ -38,6 +38,7 @@ vi.mock('../../src/memory/embedding.mjs', () => ({
   embedEpisode: async () => false,
 }));
 
+await import('../helpers/ported-host.mjs');   // 夜里整理要看图鉴里哪几位标了「不让 AI 提起」，得先接上存储
 const { addEpisode, getProfile, updateProfile, wipeUserMemory } = await import('../../src/memory/memory-file.service.mjs');
 const { consolidateNightly } = await import('../../src/memory/consolidation.service.mjs');
 

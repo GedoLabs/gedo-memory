@@ -28,7 +28,7 @@ export default {
   // 宿主要给的端口名（kernel assertManifest 认这个形状）；别的模块用 providePorts 装载器提供，组合根收齐注入 host.ports
   ports: ['identity', 'consent', 'quota', 'metering', 'principal', 'syncConnections', 'users', 'context', 'conversations', 'commons'],
   // 上层模块可以往引擎里登记的插件点（同样经 providePorts 给出 memory.plugins.<点>）
-  pluginPoints: ['records', 'extractSlots', 'ingestHooks', 'sourcePipeline', 'inboundMail'],
+  pluginPoints: ['records', 'extractSlots', 'ingestHooks', 'sourcePipeline', 'inboundMail', 'peopleLists'],
   api: () => import('./api.mjs'),
   routes: () => import('./routes.mjs'),
   jobs: () => import('./jobs.mjs'),

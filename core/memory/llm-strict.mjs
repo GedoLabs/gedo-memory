@@ -148,3 +148,10 @@ export const MEMORY_REVIEW_STRICT_V2_X2 = obj({
 
 /** 记忆检索重排（memory/rerank.mjs）：只有一串编号。 */
 export const MEMORY_RERANK_STRICT = obj({ order: arr({ type: 'integer' }) });
+
+/** 说一句就改（POST /v1/memory/command）：哪一行、哪一格、写成什么。每格必填，用不到的给空串。 */
+export const MEMORY_COMMAND_STRICT = obj({
+  kind: str('ops|create|ask|forget|unclear'),
+  ops: arr(obj({ target: str('代号，如 m1；新加的写 new1；分不清是哪一行给 ""'), field: str('哪一格，照提示里的名字'), was: str('只有 text 用，其余给 ""'), value: str('照提示里那一格的写法') })),
+  candidates: arr(str('代号；没有给 []')),
+});

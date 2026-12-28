@@ -2,8 +2,8 @@ name: CI
 
 on:
   push:
-    # sync/** carries updates from the source repository; its pull request is opened by a workflow
-    # token, which doesn't start pull_request runs, so CI runs on the branch push instead.
+    # sync/** carries updates from the source repository. Its pull request is opened by a workflow,
+    # so the pull_request run waits for a maintainer's approval; CI runs on the branch push instead.
     branches: [main, 'sync/**']
   pull_request:
 

@@ -24,6 +24,7 @@ const store = () => (_store ??= Store());
 // world＝Gedo 分身世界（只有「停下等你」「走完了」两句，正文出自家里的模板；所有世界合计每人每天一条推送）
 export const NOTIFICATION_CATEGORIES = [
   'brief', 'task', 'stuck', 'care', 'reflection', 'memory', 'visitor', 'account', 'system', 'world',
+  'opening', // 智伴先开口
 ];
 
 /** 账号语言（未设置/非法回落 en，见 i18n-default-en-principle）。*/

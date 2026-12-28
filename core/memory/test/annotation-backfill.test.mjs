@@ -39,6 +39,12 @@ describe('① 提示词与输出的规矩', () => {
     expect(JSON.parse(msgs[1].content.replace(/^<notes>\n/, '').replace(/\n<\/notes>$/, ''))).toEqual([{ i: 0, text: 'x'.repeat(400) }]);
   });
 
+  it('时间：要的是原话，不要换算好的日期', () => {
+    const sys = B.annotateMessages([{ content_raw: 'x' }])[0].content;
+    expect(sys).toMatch(/when：.*一字不改地抄/); expect(sys).toContain('不要换算成日期');
+    expect(B.normalizeAnnotationRows({ items: [{ i: 0, nature: 'event', when: ' 上周五 ' }, { i: 1, nature: 'event', when: '' }, { i: 2, when: 3 }] }, 3)).toEqual([{ nature: 'event', when: '上周五' }, { nature: 'event' }, {}]);
+  });
+
   it('认不出的那一样不要；主语没名字不要、role 只认三种；缺的、越界的那条回 {}', () => {
     expect(B.normalizeAnnotationRows({ items: [
       { i: 0, nature: 'event', subject: '  妈妈 ', subject_role: 'present', place: '新加坡' },
@@ -109,5 +115,69 @@ describe('② 补哪些、落在哪、怎么撤', () => {
     expect(byText(d, 'd 的一条')).not.toHaveProperty('annotated_at');
     expect(B.annotateBackfillEnabled({})).toBe(false);
     expect(B.annotateBackfillEnabled(ON)).toBe(true);
+  });
+
+  it('名单（12-22）：只给写进去的人补，按 id 或邮箱；名单空着谁都不补，总开关开着就不看名单', async () => {
+    const a = seed(); const b = seed();
+    ep(a, 'a 的一条'); ep(b, 'b 的一条');
+    const m = fakeModel();
+    const only = (v) => ({ MEMORY_ANNOTATE_BACKFILL_USERS: v });
+    expect(B.annotateBackfillEnabled(only(' '))).toBe(false);
+    expect(await B.runAnnotationBackfill({ userIds: [a.id, b.id], runTaskFn: m.run, env: only('') })).toMatchObject({ users: 0, calls: 0 });
+    expect(await B.runAnnotationBackfill({ userIds: [a.id, b.id], runTaskFn: m.run, env: only(a.id) })).toMatchObject({ users: 1, calls: 1 });
+    expect(byText(a, 'a 的一条')).toHaveProperty('annotated_at');
+    expect(byText(b, 'b 的一条')).not.toHaveProperty('annotated_at');
+    expect(m.calls.map((c) => c[1].content).join('')).not.toContain('b 的一条');
+    const c = store.createUser({ email: 'listed_person@t.io', password_hash: 'x' });
+    expect(B.annotateBackfillFor(c.id, only('someone@example.com, Listed_Person@t.io'))).toBe(true);
+    expect(B.annotateBackfillFor(b.id, only('someone@example.com'))).toBe(false);
+    expect(B.annotateBackfillFor(b.id, ON)).toBe(true);
+    expect(B.annotateBackfillFor(b.id, only('*'))).toBe(true);
+  });
+});
+
+/** 假模型：照给的表抄时间（正文 → { nature, when }）。 */
+const copying = (table) => async (messages) => ({ items: JSON.parse(messages[1].content.replace(/^<notes>\n/, '').replace(/\n<\/notes>$/, ''))
+  .map(({ i, text }) => ({ i, nature: 'event', subject: '', subject_role: '', place: '', when: '', ...(table[text] ?? {}) })) });
+
+describe('③ 时间（12-22）', () => {
+  const at = '2026-10-14T04:00:00.000Z';   // 周三
+  const old = (u, text, o = {}) => ep(u, text, { createdAt: at, ...o });
+  const when = (u, text) => byText(u, text).event_time ?? null;
+
+  it('抄来的原话换成日期（以记下那天为准），标着是推的；没说、抄错了字、打算和观点、已经有时间的都不补', async () => {
+    const u = seed(); ported.seed.setSettings(u.id, { timezone: 'Asia/Singapore' });
+    old(u, '上周五和老陈吃饭'); old(u, '在书房待了一下午'); old(u, '和小林去看展'); old(u, '明年去冰岛'); old(u, '去年夏天的大阪最好');
+    old(u, '2019 年搬的家', { eventTime: { value: '2018-03', precision: 'month' } });
+    const r = await B.annotateUser(u.id, { runTaskFn: copying({
+      '上周五和老陈吃饭': { when: '上周五' }, '和小林去看展': { when: '2026-10-09' },            // 原文没有的字：模型自己换算的，不要
+      '明年去冰岛': { nature: 'plan', when: '明年' }, '去年夏天的大阪最好': { nature: 'view', when: '去年夏天' }, '2019 年搬的家': { when: '2019 年' },
+    }) });
+    expect(r).toMatchObject({ judged: 6, annotated: 6 });
+    expect(when(u, '上周五和老陈吃饭')).toMatchObject({ value: '2026-10-09', precision: 'day', label: '上周五', approximate: true, guessed: true });
+    for (const t of ['在书房待了一下午', '和小林去看展', '明年去冰岛', '去年夏天的大阪最好']) expect(when(u, t), t).toBeNull();
+    expect(when(u, '2019 年搬的家')).toMatchObject({ value: '2018-03' }); expect(when(u, '2019 年搬的家')).not.toHaveProperty('guessed');
+    expect(byText(u, '上周五和老陈吃饭').content_raw).toBe('上周五和老陈吃饭');              // 正文一个字不动
+  });
+
+  it('整批能撤：推的时间一起清掉；你自己写过的（哪怕写成同一天）不再是推的，撤的时候不动', async () => {
+    const u = seed();
+    old(u, '昨天交了稿'); old(u, '上个月搬了家');
+    const r = await B.annotateUser(u.id, { runTaskFn: copying({ '昨天交了稿': { when: '昨天' }, '上个月搬了家': { when: '上个月' } }) });
+    const mine = when(u, '上个月搬了家'); expect(mine).toMatchObject({ value: '2026-09', guessed: true });
+    // App 会把读到的整个对象原样写回来：记号要在这里拿掉
+    Mem.setEpisodeFlag(u.id, byText(u, '上个月搬了家').id, { event_time: mine }, { actor: 'user' });
+    expect(when(u, '上个月搬了家')).toMatchObject({ value: '2026-09' }); expect(when(u, '上个月搬了家')).not.toHaveProperty('guessed');
+    expect(Mem.undoBackfill(u.id, r.run_id)).toMatchObject({ ok: true });
+    expect(when(u, '昨天交了稿')).toBeNull(); expect(when(u, '上个月搬了家')).toMatchObject({ value: '2026-09' });
+  });
+
+  it('导入的旧资料：记下那天是导入那天，「去年」推不得，只认写明了年份的；带着原来日子的照推', () => {
+    const e = (o) => ({ content_raw: '去年搬到新加坡，2019 年 5 月毕业', created_at: at, ...o });
+    const val = (o, p) => B.eventTimeOf(e(o), p, { nature: 'event', tz: 'UTC' })?.value ?? null;
+    expect([val({ source: 'text' }, '去年'), val({ source: 'import' }, '去年'), val({ source: 'import' }, '2019 年 5 月')]).toEqual(['2025', null, '2019-05']);
+    expect(val({ source: 'import', confirmed_at: '2026-12-01T00:00:00.000Z' }, '去年')).toBe('2025');
+    expect(B.eventTimeOf(e({}), '去年', { nature: 'state', tz: 'UTC' })?.value).toBe('2025');
+    for (const nature of ['plan', 'view', 'product', 'sim', null]) expect(B.eventTimeOf(e({}), '去年', { nature, tz: 'UTC' })).toBeNull();
   });
 });

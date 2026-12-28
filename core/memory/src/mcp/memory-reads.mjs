@@ -14,6 +14,8 @@
  * 过滤的咽喉都在这条路上，别在别处复制：
  *   · `ai_excluded` —— `listEpisodes` / `searchEpisodes` 的默认 `includeExcluded=false`；目标同名同义；
  *     人物卡上标了「不让 AI 碰」的人，提到他们的条目也不出去；
+ *   · `outside_ai_excluded` —— 只对外面的 AI 关上的：那一条、它的旧版本、它出自的原话，和画像里可能带着它的几段
+ *     （memory/closed-outside.mjs）；智伴不走这条路，照样能用；
  *   · `pause_memory` —— `isMemoryPaused` 直接短路，返回 notice 而不是空集；
  *   · PII 与密钥 —— `redactDeep`（密钥类无视 `redactPii`，永不出边界）；目标与待办的标题也过；
  *   · **共享范围**（§7，每条连接一份，没设过＝默认档 Q17「全部，但不含敏感类」）——
@@ -24,6 +26,9 @@
 import { getMemoryStore } from '../memory/store/index.mjs';
 import { isMemoryPaused } from '../memory/context-builder.mjs';
 import { recallEpisodes } from '../memory/recall.mjs';
+import { langOf } from '../memory/engines/i18n.mjs';
+import { hiddenInWords, secretInWords } from '../memory/hidden-words.mjs';
+import { redactOutside } from '../memory/place-mask.mjs';
 import { pcpEpisodeToGmpEpisode, pcpProfileToGmpIdentity, pcpProfileToGmpSemantic } from '../gmp/pcp-mapping.mjs';
 import { redact } from '../persona/redactor.mjs';
 import { Store } from '../lib/store.mjs';
@@ -33,6 +38,13 @@ import { profileTagLookup } from '../memory/profile-share-tags.mjs';
 import { FICTIONAL_TAGS, episodeFingerprint } from '../memory/types.mjs';
 import { isNonPersonRelationship } from '../memory/entity-registry.mjs';
 import { hiddenRawIndex, isRawEntryHidden } from '../memory/raw-hidden.mjs';
+import { listRawEntries, rawEntriesForRefs } from '../memory/raw-layer.mjs';
+import { classifyDimensions } from '../memory/dimension-classifier.mjs';
+import {
+  isClosedOutside, closedOf, closedCount, NOTHING_CLOSED, closedRefsOf, quotesClosed, withoutClosedEvidence, judgeOf,
+  withoutClosedInProfile, withoutClosedForVisitors, withoutClosedTurns,
+} from '../memory/closed-outside.mjs';
+import { closedSourcesOf } from '../memory/source-store.mjs';
 
 const { getProfile, listEpisodes } = getMemoryStore();
 const store = Store();
@@ -92,22 +104,30 @@ const BLOCKED_PLACEHOLDER = '[withheld: matches sensitive-content blocklist]';
 /**
  * 递归脱敏对象里的字符串值（只动值不动键，避免整串 JSON 过正则误伤 id/时间戳）。
  * redactPii=false 时仍做 BLOCK_PATTERNS 检查——密钥/密码类内容永不出边界。
+ * lang：隐去的那一截写成哪种语言的话（「（地址已隐去）」），平常的词也不当住址遮；不给就按共用脱敏器，留 [ADDRESS] 这类记号。
  */
-export function redactDeep(value, redactPii, key = '') {
+export function redactDeep(value, redactPii, lang = null, key = '') {
   if (typeof value === 'string') {
     if (REDACT_SKIP_KEYS.has(key)) return value;
-    const r = redact(value);
-    if (r.blocked) return BLOCKED_PLACEHOLDER;
-    return redactPii ? r.text : value;
+    const r = lang ? redactOutside(value) : redact(value);
+    if (r.blocked) return lang ? secretInWords(lang) : BLOCKED_PLACEHOLDER;
+    if (!redactPii || !r.changed) return value;
+    return lang ? hiddenInWords(r.text, lang) : r.text;
   }
-  if (Array.isArray(value)) return value.map((v) => redactDeep(v, redactPii, key));
+  if (Array.isArray(value)) return value.map((v) => redactDeep(v, redactPii, lang, key));
   if (value && typeof value === 'object') {
     const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = redactDeep(v, redactPii, k);
+    for (const [k, v] of Object.entries(value)) out[k] = redactDeep(v, redactPii, lang, k);
     return out;
   }
   return value;
 }
+
+/** 这一次读怎么脱敏。隐去的写成话，按账号语言；marks 是 Gedo 世界要的：留着记号，它的界面自己换。 */
+const hiderFor = (userId, redactPii, marks) => {
+  const lang = marks ? null : langOf(userId);
+  return (value) => redactDeep(value, redactPii, lang);
+};
 
 /** 「From Gedo memory, saved 2026-09-30」——给对方模型念的，写英文（它会按你的语言转述）。 */
 export function citeLine(createdAt) {
@@ -126,16 +146,57 @@ export function shareForKey(userId, key) {
   return Share.readShare(key ? store.getConnectionShare(userId, key) : null, { defaults: Share.defaultsForKey(key) });
 }
 
-/** 被排除的人：范围里点名的 + 人物卡上标了「不让 AI 碰」的（后者对所有外部 AI 都算）。 */
+/** 被排除的人：范围里点名的 + 人物卡上标了「不让 AI 碰」的（后者对所有外部 AI 都算，卡没了也算）。 */
 function excludedPeopleFor(userId, share) {
-  let people = [];
-  try { people = store.listEntities(userId, { type: 'person' }) || []; } catch { people = []; }
-  return Share.excludedPeopleOf(share, people);
+  let cards = [];
+  try { cards = store.listCardsAndKept(userId) || []; } catch { cards = []; }
+  return Share.excludedPeopleOf(share, cards);
 }
+
+/** 连旧版本、标了「不让 AI 提起」的都算：旧版本跟着最新那一版走。 */
+const EVERY_EPISODE = Object.freeze({ limit: 1_000_000, includeExcluded: true, includeSuperseded: true });
+
+/**
+ * 你只对外面的 AI 关上的是哪几条，连它们的旧版本和出处（导出那两处也用这一份）。先只找有没有：绝大多数账号一条都没关。
+ * Gedo 分身世界是 Gedo 自己的，不算外面。
+ */
+export function closedFor(userId, share = Share.DEFAULT_SHARE) {
+  if (Share.isWorldShare(share) || !listEpisodes(userId, { ...EVERY_EPISODE, closedOnly: true }).length) return NOTHING_CLOSED;
+  return closedOf(listEpisodes(userId, EVERY_EPISODE));
+}
+
+/** 一段转述能不能给：拿关上的那几条去比（closed-outside judgeOf）。护照、两种导出、编程工具的记忆文件夹共用。 */
+export const judgeClosed = (userId, closed) => judgeOf(closed, {
+  classify: classifyDimensions,
+  // 外面现在读得到的那几条：它们说过的话，画像里就不用藏
+  open: () => listEpisodes(userId, { limit: 1_000_000 })
+    .filter((ep) => !closed.ids.has(ep.id) && ep.status !== 'provisional' && ep.tier !== 'cold' && ep.authority !== 'ai_stated'),
+});
+
+/**
+ * 一段对话里能给外面的那几句：关上的那几条出自的那几轮、挨着它们还在说的，去掉。两种导出、读回自己写的那一段、搜原话共用。
+ * @returns {(conversationId: string, messages: object[]) => object[]} 留下的还是原来那几个对象
+ */
+export function openTurnsOf(userId, closed, judge = judgeClosed(userId, closed)) {
+  const messageIds = new Set(rawEntriesForRefs(userId, closedRefsOf(closed)).map((e) => e.message_id).filter(Boolean));
+  const fingerprint = (text) => episodeFingerprint('turn', text);
+  return (conversationId, messages) => withoutClosedTurns(conversationId, messages, closed, judge, { fingerprint, messageIds });
+}
+
+/** 这条连接看得见的标题：是它自己起的，可和关上的那几条撞了词的不给。 */
+export function titlesFor(userId, share = Share.DEFAULT_SHARE) {
+  const closed = closedFor(userId, share);
+  const { nameOk } = judgeClosed(userId, closed);
+  return (title) => (title && nameOk(title) ? title : null);
+}
+
+/** 没打过标的会不会轮到：只给接了外部 AI 的账号打（share-tags hasConnectedAi）。世界那份等不来标，不能拿「还没打标」压着。 */
+const awaitsTag = (share) => !Share.isWorldShare(share);
 
 /**
  * 一条情节按范围怎么出去。敏感类＝打标（memory/share-tags，模型）∪ 关键词现判：任一边说敏感就算——
- * 「给多了比给少了更糟」（§7.3）；没打过标的只有现判那一边。生活 / 工作打过标就用标（模型读了正文，比维度准）。
+ * 「给多了比给少了更糟」（§7.3）；没打过标的只有现判那一边，说到身体又说不准的先按「拿不准」不给，打了标再听模型的。
+ * 生活 / 工作打过标就用标（模型读了正文，比维度准）。
  */
 function episodeVerdict(ep, share, excluded) {
   // 未确认的（provisional，含对话里以此态落库的 normal / 低分件）与冷藏层**永不**出外部 AI 的门
@@ -144,6 +205,8 @@ function episodeVerdict(ep, share, excluded) {
   if (ep?.status === 'provisional' || ep?.tier === 'cold') return { verdict: 'hide', sensitive: [] };
   // agent 笔记（ai_stated，记忆即服务 §3.8 Q10）：是接入的 agent 自己的工作状态，不是你的事——永不出外部 AI 的门
   if (ep?.authority === 'ai_stated') return { verdict: 'hide', sensitive: [] };
+  // 你只对外面的 AI 关上的：智伴照样能用，这里一律不给
+  if (isClosedOutside(ep) && !Share.isWorldShare(share)) return { verdict: 'hide', sensitive: [] };
   // 世界的范围（Gedo 分身世界）：虚构的不回流——平行人生、推演里的条目，以及从世界带回来的洞察（它们带
   // `parallel_world` 标），都不进世界的快照，免得世界读到自己说过的话再当成你的事（方案 §17.2 第 4 面）。
   if (Share.isWorldShare(share) && (Array.isArray(ep.tags) ? ep.tags : []).some((t) => FICTIONAL_TAGS.includes(t))) {
@@ -151,7 +214,7 @@ function episodeVerdict(ep, share, excluded) {
   }
   const text = String(ep.content_raw || '');
   const tagged = Array.isArray(ep.sensitive) ? ep.sensitive : [];
-  const sensitive = [...new Set([...tagged, ...Share.sensitiveOfText(text)])];
+  const sensitive = [...new Set([...tagged, ...Share.sensitiveOfOwn(text, { untagged: awaitsTag(share) && !Array.isArray(ep.sensitive) })])];
   const dims = Array.isArray(ep.dimensions) ? ep.dimensions : [];
   const context = Share.contextOf({ tagged: ep.context, text, dims });
   const names = Array.isArray(ep.content_struct?.people) ? ep.content_struct.people.join(' ') : '';
@@ -177,12 +240,22 @@ function briefEpisode(gmp) {
   return out;
 }
 
+/** 从资料里读出来的记忆，带着抄来的那段原文。那份资料后来不给模型看了（source-store 的 closedToAi），这段就不带出去；记忆本身照给。 */
+function withoutClosedQuotes(userId, ep) {
+  if (!ep.evidence?.some((e) => e?.source_id)) return ep;
+  const closed = closedSourcesOf(userId);
+  return { ...ep, evidence: ep.evidence.filter((e) => !closed(e?.source_id)) };
+}
+
 /**
  * 一条情节出去的样子（检索与预览样本共用：同一道「只给概括」与脱敏，不另起一套给法）。
+ * @param {string} userId
  * @param {object} ep
  * @param {{ verdict: string, sensitive: string[] }} v  episodeVerdict 的结果（'hide' 的不该走到这里）
+ * @param {(value: any) => any} hide 脱敏（hiderFor）
+ * @param {object} closed closedFor 的结果：它的出处里和关上的那几条同一句的，不给
  */
-function shapeEpisode(ep, v, share, redactPii) {
+function shapeEpisode(userId, ep, v, share, hide, closed) {
   if (v.verdict === 'summary') {
     // 敏感类「只给一句概括」：一句我们自己写的话，不带原文的任何一个字
     const base = pcpEpisodeToGmpEpisode(ep);
@@ -192,7 +265,7 @@ function shapeEpisode(ep, v, share, redactPii) {
       cite: citeLine(base.created_at),
     };
   }
-  let gmp = redactDeep(pcpEpisodeToGmpEpisode(ep), redactPii);
+  let gmp = hide(pcpEpisodeToGmpEpisode(withoutClosedEvidence(withoutClosedQuotes(userId, ep), closed)));
   if (share.detail === 'summary') gmp = briefEpisode(gmp);
   return {
     ...gmp,
@@ -213,6 +286,7 @@ function shapeEpisode(ep, v, share, redactPii) {
  * @param {number} [opts.limit]
  * @param {string} [opts.type]      按情节类型过滤（给了就只剩碎片：原文没有类型）
  * @param {boolean} [opts.redactPii] 缺省 true（与 PAT 的 `redact_pii !== false` 同义）
+ * @param {boolean} [opts.marks]    隐去的那一截留 [ADDRESS] 这类记号，不写成话（只有 Gedo 世界要）
  * @param {object} [opts.share]     这条连接的共享范围（shareForKey）；不给＝默认档
  * @param {boolean} [opts.includeSessions] 1.7：再合进**这条连接自己**写进来的会话原话（只认 sourceKey 那条连接的）
  * @param {string|null} [opts.sourceKey]   这条连接的来源键（`pat:<id>` / `oauth:<id>`）
@@ -225,7 +299,7 @@ function shapeEpisode(ep, v, share, redactPii) {
  * @returns {Promise<object>} 信封：缺省 GMP episodes；带会话时 `gedo/v1#evidence`
  */
 export async function searchMemories(userId, {
-  query, limit: rawLimit, type, redactPii = true, share = Share.DEFAULT_SHARE,
+  query, limit: rawLimit, type, redactPii = true, marks = false, share = Share.DEFAULT_SHARE,
   includeSessions = false, sourceKey = null, sessionIds = null, since = null, render = 'gmp', assistantLabel = null,
   maxLimit = MAX_SEARCH_LIMIT, budget: budgetOpt,
 } = {}) {
@@ -240,6 +314,7 @@ export async function searchMemories(userId, {
 
   // 共享范围先于排序：挡下的不占名额（不然「只给工作」会把一页结果全让给被挡的生活条目，对方拿到的是空页）。
   const excluded = excludedPeopleFor(userId, share);
+  const closed = closedFor(userId, share);
   const verdicts = new Map();
   const sinceMs = since ? Date.parse(since) : NaN;
   const afterSince = (x) => !Number.isFinite(sinceMs) || (Date.parse(x?.created_at || '') || 0) >= sinceMs;
@@ -256,9 +331,21 @@ export async function searchMemories(userId, {
     const convs = store.listExternalSessions(userId, { sourceKey }).filter((c) => !want || want.has(c.external_session_id));
     if (convs.length) sessions = new Map(convs.map((c) => [c.id, c]));
   }
+  // 关上的那几条出自的那几轮、挨着还在说它的，也不给：只有它们待过的那几段要翻
+  const closedTurns = new Set();
+  if (sessions && closed.eps.length) {
+    const openTurns = openTurnsOf(userId, closed);
+    for (const id of new Set(closedRefsOf(closed).map((r) => r.conversation_id))) {
+      if (!sessions.has(id)) continue;
+      const messages = store.getConversationMessages(id) || [];
+      const kept = new Set(openTurns(id, messages).map((m) => m.id));
+      for (const e of listRawEntries(userId, { conversationId: id })) if (!kept.has(e.message_id)) closedTurns.add(e.id);
+    }
+  }
   const rawScope = sessions ? {
     allowConversation: (id) => sessions.has(id),
-    visible: (item) => afterSince(item) && turnVerdict(item.content_raw, share, excluded) === 'show',
+    visible: (item) => afterSince(item) && !(item.entry_ids || [item.id]).some((id) => closedTurns.has(id)) && !quotesClosed(closed, item.content_raw)
+      && turnVerdict(item.content_raw, share, excluded) === 'show',
   } : null;
 
   // 检索链与你自己的 AI 共用一条（memory/recall.mjs）：keyword + vector → RRF → TSS + 整串保底。
@@ -269,9 +356,10 @@ export async function searchMemories(userId, {
   // 1.1：每条带上信任面两个字段。此前外部 agent 拿到的是一堆无差别的「记忆」，
   // 分不出哪条是用户亲笔、哪条只是别的模型的推断——于是只能一视同仁地全信。
   // authority 缺失的存量行原样留空：**不猜**，猜错比不说更糟。
+  const hide = hiderFor(userId, redactPii, marks);
   const items = finalEps.map((ep) => {
-    if (ep.kind === 'raw') return shapeSessionTurn(ep, { redactPii, render, assistantLabel, conv: sessions?.get(ep.conversation_id) });
-    const shaped = shapeEpisode(ep, verdicts.get(ep.id) || episodeVerdict(ep, share, excluded), share, redactPii);
+    if (ep.kind === 'raw') return shapeSessionTurn(ep, { hide, assistantLabel, conv: sessions?.get(ep.conversation_id) });
+    const shaped = shapeEpisode(userId, ep, verdicts.get(ep.id) || episodeVerdict(ep, share, excluded), share, hide, closed);
     if (!evidenceMode) return shaped;
     return {
       ...shaped,
@@ -330,7 +418,7 @@ function turnVerdict(text, share, excluded) {
   const t = String(text || '');
   const v = Share.verdictOf(s, {
     context: Share.contextOf({ tagged: null, text: t, dims: [] }),
-    sensitive: Share.sensitiveOfText(t),
+    sensitive: Share.sensitiveOfOwn(t),
     dims: [],
     excludedPerson: Share.mentionsExcluded(excluded, { ids: [], text: t }),
     confirmed: true,
@@ -345,9 +433,9 @@ function relabel(text, label) {
 }
 
 /** 原文路的一问一答 → 给外部读者的一条（kind session_turn）。 */
-function shapeSessionTurn(item, { redactPii, assistantLabel, conv }) {
+function shapeSessionTurn(item, { hide, assistantLabel, conv }) {
   const label = assistantLabel || conv?.label || null;
-  const body = redactDeep(relabel(item.content_raw, label), redactPii);
+  const body = hide(relabel(item.content_raw, label));
   return {
     id: item.id,
     kind: 'session_turn',
@@ -362,17 +450,20 @@ function shapeSessionTurn(item, { redactPii, assistantLabel, conv }) {
 
 /**
  * 读回这条连接自己写进来的一段会话（`GET /v1/memory/sessions/:id/messages`）：逐轮过范围与原文账本
- * （来源记忆被忘掉 / 标 AI 不可见的那几轮藏掉），按连接的脱敏。别的连接的、Gedo 自己的对话：null。
+ * （来源记忆被忘掉 / 标 AI 不可见 / 只对外面的 AI 关上的那几轮藏掉），按连接的脱敏。别的连接的、Gedo 自己的对话：null。
  * @returns {{ session_id, title, turns: Array<{ at, user, reply, speaker? }>, withheld?: boolean } | null}
  */
 export function readOwnSession(userId, sourceKey, sessionId, { redactPii = true, share = Share.DEFAULT_SHARE, assistantLabel = null, limit = 200 } = {}) {
   if (!sourceKey) return null;
   const conv = store.listExternalSessions(userId, { sourceKey }).find((c) => c.external_session_id === sessionId);
   if (!conv) return null;
-  if (isMemoryPaused(userId)) return { session_id: sessionId, title: conv.title || null, turns: [], notice: 'memory_paused_by_owner' };
+  const title = titlesFor(userId, share)(conv.title);
+  if (isMemoryPaused(userId)) return { session_id: sessionId, title, turns: [], notice: 'memory_paused_by_owner' };
   const excluded = excludedPeopleFor(userId, share);
   const hidden = hiddenRawIndex(userId);
-  const msgs = store.getConversationMessages(conv.id) || [];
+  const hide = hiderFor(userId, redactPii);
+  const all = store.getConversationMessages(conv.id) || [];
+  const msgs = openTurnsOf(userId, closedFor(userId, share))(conv.id, all);
   const turns = [];
   let cur = null;
   const flush = () => { if (cur) turns.push(cur); cur = null; };
@@ -380,7 +471,7 @@ export function readOwnSession(userId, sourceKey, sessionId, { redactPii = true,
     if (m.role === 'user') { flush(); cur = { user: m, replies: [] }; } else if (cur) cur.replies.push(m); else { cur = { user: null, replies: [m] }; }
   }
   flush();
-  let withheld = false;
+  let withheld = msgs.length < all.length;
   const out = [];
   for (const t of turns) {
     const userText = t.user ? String(t.user.content || '') : '';
@@ -398,32 +489,34 @@ export function readOwnSession(userId, sourceKey, sessionId, { redactPii = true,
     const speaker = t.replies.find((m) => m.metadata?.speaker)?.metadata?.speaker || null;
     out.push({
       at: (t.user || t.replies[0])?.created_at || null,
-      ...(t.user ? { user: redactDeep(userText, redactPii) } : {}),
-      ...(replyText ? { reply: redactDeep(replyText, redactPii) } : {}),
+      ...(t.user ? { user: hide(userText) } : {}),
+      ...(replyText ? { reply: hide(replyText) } : {}),
       ...(speaker ? { speaker } : (replyText && assistantLabel ? { speaker: assistantLabel } : {})),
     });
     if (out.length >= limit) break;
   }
   // 说「有几轮没给」就泄露了它们存在：只说有没有
-  return { session_id: sessionId, title: conv.title || null, turns: out, ...(withheld ? { notice: 'some_turns_not_shared' } : {}) };
+  return { session_id: sessionId, title, turns: out, ...(withheld ? { notice: 'some_turns_not_shared' } : {}) };
 }
 
 /**
  * 护照预览「我看得见什么」没给查询词时的样本：最近的几条，过**同一道**范围、概括与脱敏（shapeEpisode）。
  * 此前用一个中性词（「最近」）去检索取样：没有向量服务、或你的记忆不是中文时，样本就是空的。
  */
-export function recentMemories(userId, { limit = 10, redactPii = true, share = Share.DEFAULT_SHARE } = {}) {
+export function recentMemories(userId, { limit = 10, redactPii = true, marks = false, share = Share.DEFAULT_SHARE } = {}) {
   if (isMemoryPaused(userId)) {
     return { schema: 'gmp/v0.2#episodes', count: 0, items: [], notice: 'memory_paused_by_owner' };
   }
   const excluded = excludedPeopleFor(userId, share);
+  const closed = closedFor(userId, share);
+  const hide = hiderFor(userId, redactPii, marks);
   const items = [];
   const recent = [...(listEpisodes(userId, { limit: 500 }) || [])]
     .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
   for (const ep of recent) {
     const v = episodeVerdict(ep, share, excluded);
     if (v.verdict === 'hide') continue;
-    items.push(shapeEpisode(ep, v, share, redactPii));
+    items.push(shapeEpisode(userId, ep, v, share, hide, closed));
     if (items.length >= limit) break;
   }
   return { schema: 'gmp/v0.2#episodes', count: items.length, authority_order: [...AUTHORITY_ORDER], items };
@@ -447,18 +540,19 @@ export function visibleEpisodeIds(userId, ids, share = Share.DEFAULT_SHARE) {
 }
 
 /**
- * 按这份范围数一数（护照预览的那几个数）：它能读到几条、几条在它的范围外。「不让 AI 碰」的另算（调用方数）。
- * 只给护照页用——**不给外部 AI**（对它说「有几条没给你」就泄露了它们存在）。
+ * 按这份范围数一数（护照预览的那几个数）：它能读到几条、几条在它的范围外、几条你只对外面的 AI 关上了。
+ * 「不让 AI 碰」的另算（调用方数）。只给护照页用——**不给外部 AI**（对它说「有几条没给你」就泄露了它们存在）。
  */
 export function countShared(userId, share = Share.DEFAULT_SHARE) {
   const excluded = excludedPeopleFor(userId, share);
   let visible = 0;
   let withheld = 0;
   for (const ep of listEpisodes(userId, { limit: 100000 }) || []) {
+    if (isClosedOutside(ep) && !Share.isWorldShare(share)) continue;
     if (episodeVerdict(ep, share, excluded).verdict === 'hide') withheld += 1;
     else visible += 1;
   }
-  return { visible, withheld };
+  return { visible, withheld, closed: closedCount(closedFor(userId, share)) };
 }
 
 // ── 画像按范围收窄 ────────────────────────────────────────────────────────────
@@ -467,7 +561,7 @@ export function countShared(userId, share = Share.DEFAULT_SHARE) {
 /** 模型打过的标（memory/profile-share-tags.mjs）：没打过的文字回空数组，照旧只凭关键词。 */
 const NO_TAGS = () => [];
 const profileSensitive = (text, dims = [], tagOf = NO_TAGS) => [...new Set([
-  ...Share.sensitiveOfText(text), ...Share.sensitiveOfDims(dims), ...tagOf(text),
+  ...Share.sensitiveOfOwn(text), ...Share.sensitiveOfDims(dims), ...tagOf(text),
 ])];
 
 /** 一段画像文字按范围：'show' 原样、'summary' 换成一句、'hide' 拿掉。上下文认不出时按「混合」处理。 */
@@ -482,7 +576,7 @@ function textVerdict(share, excluded, text, dims = [], tagOf = NO_TAGS) {
 function generalVerdict(share, excluded, text, tagOf = NO_TAGS) {
   return Share.verdictOf({ ...share, context: 'all' }, {
     context: null,
-    sensitive: [...new Set([...Share.sensitiveOfText(text), ...tagOf(text)])],
+    sensitive: [...new Set([...Share.sensitiveOfOwn(text), ...tagOf(text)])],
     excludedPerson: Share.mentionsExcluded(excluded, { text }),
   });
 }
@@ -531,11 +625,11 @@ function shapeLifePreferences(prefs, share, excluded, tagOf = NO_TAGS) {
 
 /**
  * 里程碑与失败教训是**照抄情节原文**的（consolidation：`event` / `lesson`＝那条情节 content_raw 的前 200 字）。
- * 那条情节有模型打的敏感标、有「不让 AI 碰」；抄件只凭字判，就绕过了这两道。按开头认回原情节：
+ * 那条情节有模型打的敏感标、有「不让 AI 碰」、可能只对外面的 AI 关上了；抄件只凭字判，就绕过了这几道。按开头认回原情节：
  * 同开头的情节里有一条给不出去（不是 'show'，或不让 AI 碰），抄件也不给。认不出原情节的照旧只凭字判。
  * 情节到用时才读（画像里没有这两类就不读）。
  */
-function sourceGate(userId, share, excluded) {
+function sourceGate(userId, share, excluded, closed) {
   let okByHead = null;
   return (text) => {
     const head = headOf(text);
@@ -547,7 +641,7 @@ function sourceGate(userId, share, excluded) {
       for (const ep of eps) {
         const h = headOf(ep.content_raw);
         if (!h) continue;
-        const ok = ep.ai_excluded !== true && episodeVerdict(ep, share, excluded).verdict === 'show';
+        const ok = ep.ai_excluded !== true && !closed.ids.has(ep.id) && episodeVerdict(ep, share, excluded).verdict === 'show';
         okByHead.set(h, (okByHead.get(h) ?? true) && ok);
       }
     }
@@ -680,25 +774,33 @@ function shapeProfile(identity, semantic, share, excluded, sourceOk = () => true
  * 生活偏好（`identity.extra.life_preferences`，契约 1.3）住在画像上，跟画像走同一条规矩（shapeLifePreferences）。
  * 原话与底线照常过脱敏；来源记录 id 不过（见 REDACT_SKIP_KEYS）。共享范围先收窄再脱敏。
  */
-export function readProfile(userId, { redactPii = true, share = Share.DEFAULT_SHARE, wakeUp = false } = {}) {
+export function readProfile(userId, { redactPii = true, marks = false, share = Share.DEFAULT_SHARE, wakeUp = false } = {}) {
   const profile = getProfile(userId) || {};
   const excluded = excludedPeopleFor(userId, share);
-  const shaped = shapeProfile(
+  const closed = closedFor(userId, share);
+  const shaped = withoutClosedInProfile(shapeProfile(
     pcpProfileToGmpIdentity(profile),
     pcpProfileToGmpSemantic(profile),
     share,
     excluded,
-    sourceGate(userId, share, excluded),
-    profileTagLookup(userId),
-  );
-  const identity = redactDeep(shaped.identity, redactPii);
+    sourceGate(userId, share, excluded, closed),
+    profileTagLookup(userId, { awaitsTag: awaitsTag(share) }),
+  ), closed, judgeClosed(userId, closed));
+  const hide = hiderFor(userId, redactPii, marks);
+  const identity = hide(shaped.identity);
   return {
     schema: 'gmp/v0.2#identity+semantic',
     identity,
-    semantic: redactDeep(shaped.semantic, redactPii),
+    semantic: hide(shaped.semantic),
     // 1.6：开场摘要（只有要的调用方才算：导出 / 扩展那几处不用）
-    ...(wakeUp ? { wake_up: buildWakeUp(userId, identity, { share, excluded, redactPii }) } : {}),
+    ...(wakeUp ? { wake_up: buildWakeUp(userId, identity, { share, excluded, hide, closed }) } : {}),
   };
+}
+
+/** 分身对访客说的那几样，从画像原件里取（分身自己再按「谁能知道」筛）。只对外面的 AI 关上过东西的，那几格可能少一点。 */
+export function visitorProfile(userId) {
+  const closed = closedFor(userId);
+  return withoutClosedForVisitors(getProfile(userId), closed, judgeClosed(userId, closed));
 }
 
 // ── 开场摘要（MEMPALACE_COMPARISON_2026-10 §4 第 8 条，契约 1.6）────────────────────────────
@@ -768,7 +870,7 @@ function wakeUpIdentityLines(id = {}) {
  * @param {object} identity 已按范围收窄、已脱敏的 identity（readProfile 给出去的那份）
  * @returns {{ budget_tokens: number, tokens: number, text: string, memory_ids: string[] }}
  */
-function buildWakeUp(userId, identity, { share, excluded, redactPii }) {
+function buildWakeUp(userId, identity, { share, excluded, hide, closed }) {
   const lines = wakeUpIdentityLines(identity);
   while (lines.length && wakeUpTokens(lines.join('\n')) > WAKE_UP_TOKEN_BUDGET) lines.pop();
   const memoryIds = [];
@@ -781,7 +883,7 @@ function buildWakeUp(userId, identity, { share, excluded, redactPii }) {
       if (memLines.length >= WAKE_UP_MAX_MEMORIES) break;
       const v = episodeVerdict(ep, share, excluded);
       if (v.verdict !== 'show') continue;
-      const shaped = shapeEpisode(ep, v, share, redactPii);
+      const shaped = shapeEpisode(userId, ep, v, share, hide, closed);
       const day = String(shaped.created_at || '').slice(0, 10);
       const line = `- ${day ? `(${day}) ` : ''}${clipLine(shaped.content_raw, 200)}`;
       const next = [...lines, 'Key memories:', ...memLines, line].join('\n');
@@ -799,15 +901,16 @@ function buildWakeUp(userId, identity, { share, excluded, redactPii }) {
 
 /** 一条目标 / 待办按范围怎么出去：标题现判敏感类，生活 / 工作看它自己的标、它所在的维度。 */
 function planItemVerdict(share, excluded, { title, context, dims }) {
-  const sensitive = Share.sensitiveOfText(title);
+  const sensitive = Share.sensitiveOfOwn(title); // 目标和待办从不打标：只有字面这一边
   const ctx = Share.contextOf({ tagged: context, text: title, dims });
   const excludedPerson = Share.mentionsExcluded(excluded, { text: title });
   return { verdict: Share.verdictOf(share, { context: ctx, sensitive, dims, excludedPerson }), sensitive };
 }
 
 /** `goals_list` 的实现体（形状与此前一致）。 */
-export function listGoalsShared(userId, { status, share = Share.DEFAULT_SHARE, redactPii = true } = {}) {
+export function listGoalsShared(userId, { status, share = Share.DEFAULT_SHARE, redactPii = true, marks = false } = {}) {
   const excluded = excludedPeopleFor(userId, share);
+  const hide = hiderFor(userId, redactPii, marks);
   let goals = (store.listGoals(userId) || []).filter((g) => g.ai_excluded !== true);
   if (status) goals = goals.filter((g) => g.status === String(status));
   const out = [];
@@ -817,7 +920,7 @@ export function listGoalsShared(userId, { status, share = Share.DEFAULT_SHARE, r
     if (v.verdict === 'hide') continue;
     out.push({
       id: g.id,
-      title: v.verdict === 'summary' ? Share.withheldLine('goal', v.sensitive) : redactDeep(String(g.title || ''), redactPii),
+      title: v.verdict === 'summary' ? Share.withheldLine('goal', v.sensitive) : hide(String(g.title || '')),
       status: g.status,
       dimension: g.life_wheel_dimension,
       progress: g.progress || 0,
@@ -832,6 +935,7 @@ export function listGoalsShared(userId, { status, share = Share.DEFAULT_SHARE, r
 /** `tasks_today` 的实现体（形状与此前一致）。挂在目标下的待办跟着目标走：目标藏了，它也藏。 */
 export function listTodayTasksShared(userId, { share = Share.DEFAULT_SHARE, redactPii = true } = {}) {
   const excluded = excludedPeopleFor(userId, share);
+  const hide = hiderFor(userId, redactPii);
   const goals = new Map((store.listGoals(userId) || []).map((g) => [g.id, g]));
   const out = [];
   for (const t of store.listTodayTasks(userId) || []) {
@@ -843,7 +947,7 @@ export function listTodayTasksShared(userId, { share = Share.DEFAULT_SHARE, reda
     if (goal && planItemVerdict(share, excluded, { title: goal.title, context: goal.context, dims }).verdict === 'hide') continue;
     out.push({
       id: t.id,
-      title: v.verdict === 'summary' ? Share.withheldLine('to-do', v.sensitive) : redactDeep(String(t.title || ''), redactPii),
+      title: v.verdict === 'summary' ? Share.withheldLine('to-do', v.sensitive) : hide(String(t.title || '')),
       status: t.status,
       priority: t.priority,
       due_date: t.due_date || null,

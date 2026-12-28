@@ -315,6 +315,19 @@ describe('更正一条情节的年份 / 地点（世界开发方案 §4.5，even
     expect(proposeFix(u, { id: id2, place: { city: '一个谁也不知道的小地方', country: 'CN' } }).status).toBe('pending');
   });
 
+  it('时间也能给到月（12-22）：比到月，写「时间」；这个月以后的、月份不成样子的不收；收下以后是到月、你点过头的', async () => {
+    const u = U('zh');
+    const id = await seed(u);
+    expect(proposeFix(u, { id, event_time: { value: '2015-02', precision: 'month' } }).status).toBe('already');
+    for (const v of ['2099-01', '2014-13', '1880-05', '2014-5']) expect(() => proposeFix(u, { id, event_time: { value: v, precision: 'month' } }), v).toThrow(expect.objectContaining({ code: 'invalid' }));
+    expect(() => proposeFix(u, { id, event_time: { value: '2014-05', precision: 'year' } })).toThrow(expect.objectContaining({ code: 'invalid' }));
+    const r = proposeFix(u, { id, event_time: { value: '2014-05', precision: 'month' } });
+    expect(store.getCapture(u, r.receipt_id).payload.content).toBe('更正 · 时间：2014-05（原来 2015-02） · 2015 年搬到上海');
+    await decide(u, r.receipt_id, 'accept');
+    expect(epOf(u, id).event_time).toMatchObject({ value: '2014-05', precision: 'month', approximate: false });
+    expect(epOf(u, id).event_time).not.toHaveProperty('guessed');
+  });
+
   it('和现在一样的不算：都一样回 already；一样一半只提另一半；同一条情节同样的改法已在等你回那一条', async () => {
     const u = U();
     const id = await seed(u);

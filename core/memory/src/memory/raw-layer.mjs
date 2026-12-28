@@ -39,10 +39,12 @@ import { stripCardFences } from '../lib/markdown-html.mjs';
 import { scrubSecrets } from './secret-scrub.mjs';
 import { scrubSensitive } from '../lib/sensitive-spans.mjs';
 import { embedTextBatch, embeddingMeta } from './embedding.mjs';
+import { mayProcessWithAI } from './source-privacy.mjs';
 import { createFileVectorIndex } from './vector-file.mjs';
 import { rankByKeyword } from './keyword-score.mjs';
 import { episodeFingerprint } from './types.mjs';
 import { hiddenRawIndex, isRawEntryHidden } from './raw-hidden.mjs';
+import { closedSourcesOf, getSource } from './source-store.mjs';
 
 /** 切块长度：一块约一段话，够检索到具体细节，又不至于把一整篇贴文压成一个向量。 */
 export const RAW_CHUNK_CHARS = 1500;
@@ -152,7 +154,8 @@ function signature(files) {
 }
 
 /**
- * 这个用户的原文条目，新的在前。缺省**不含**被藏起来的（来源记忆被删 / 遗忘 / 标 AI 不可见，raw-hidden.mjs）。
+ * 这个用户的原文条目，新的在前。缺省**不含**被藏起来的（来源记忆被删 / 遗忘 / 标 AI 不可见，raw-hidden.mjs），
+ * 也不含导入进来以后才关掉的聊天（标了敏感、关掉了「发给模型」，source-store 的 closedToAi）：条目还在，他放开就回来。
  * @param {string} userId
  * @param {{ conversationId?: string, role?: 'user'|'assistant', includeHidden?: boolean }} [opts]
  * @returns {object[]}
@@ -183,8 +186,9 @@ export function listRawEntries(userId, { conversationId, role, includeHidden = f
     while (entryCache.size > ENTRY_CACHE_MAX) entryCache.delete(entryCache.keys().next().value);
   }
   const hidden = includeHidden ? null : hiddenRawIndex(userId);
+  const closed = includeHidden ? null : closedSourcesOf(userId);
   return entries.filter((e) => (!conversationId || e.conversation_id === conversationId) && (!role || e.role === role)
-    && !(hidden && isRawEntryHidden(hidden, e)));
+    && !(hidden && isRawEntryHidden(hidden, e)) && !(closed && closed(e.source_id)));
 }
 
 /**
@@ -456,7 +460,7 @@ export async function reindexRawPairs(userId, { dryRun = false, batch = 64 } = {
   if (dryRun) return out;
   for (let i = 0; i < todo.length; i += batch) {
     const slice = todo.slice(i, i + batch);
-    const vecs = await embedTextBatch(slice.map((x) => x.text));
+    const vecs = await embedTextBatch(slice.map((x) => x.text), { owner: userId });
     const entries = [];
     slice.forEach((x, k) => { if (vecs[k]) entries.push({ id: x.key, vector: vecs[k], meta: { ...embeddingMeta(x.text, vecs[k]), source_hash: x.hash } }); });
     if (entries.length) out.stored += pairVectors.save(userId, entries);
@@ -588,7 +592,7 @@ export async function ingestTurnRaw(userId, {
       })();
       const texts = fresh.map((e) => e.content_raw);
       if (pairDoc) texts.push(pairDoc.text);
-      const vecs = await embedTextBatch(texts);
+      const vecs = await embedTextBatch(texts, { owner: userId });
       const entries = [];
       fresh.forEach((e, i) => {
         if (vecs[i]) entries.push({ id: e.id, vector: vecs[i], meta: embeddingMeta(e.content_raw, vecs[i]) });
@@ -676,7 +680,8 @@ export function ingestRawImport(userId, { sourceId, conversations = [] } = {}) {
 
 /**
  * 给一份导入来源的原文补向量（B4）：逐条消息的向量 + 一问一答的向量（长轮次不建，它按块拆成分段单元）。
- * 后台跑、可中断、可重跑——已经有当前模型向量的跳过。嵌入服务不在就停（下次再补）。
+ * 后台跑、可中断、可重跑——已经有当前模型向量的跳过。嵌入服务不在就停（下次再补）；他把这份关掉了（标了敏感、关掉了
+ * 「发给模型」）也停，放开的时候接着补。
  * @returns {Promise<{ entries: number, pairs: number }>}
  */
 export async function embedRawForSource(userId, sourceId, { batch = 32 } = {}) {
@@ -686,9 +691,11 @@ export async function embedRawForSource(userId, sourceId, { batch = 32 } = {}) {
   if (!mine.length) return done;
   const have = vectors.hashes(userId);
   const todo = mine.filter((e) => !have.has(e.id));
+  const open = () => mayProcessWithAI(getSource(userId, sourceId));
   for (let i = 0; i < todo.length; i += batch) {
+    if (!open()) return done;
     const slice = todo.slice(i, i + batch);
-    const vecs = await embedTextBatch(slice.map((e) => e.content_raw));
+    const vecs = await embedTextBatch(slice.map((e) => e.content_raw), { owner: userId });
     if (!vecs.some(Boolean)) return done;
     const still = new Set(listRawEntries(userId, { includeHidden: true }).map((e) => e.id));
     done.entries += vectors.save(userId, slice.map((e, k) => (vecs[k] && still.has(e.id)
@@ -699,8 +706,9 @@ export async function embedRawForSource(userId, sourceId, { batch = 32 } = {}) {
   const pairs = groupRawTurns(mine).filter((g) => !isLongPair(g)).map((g) => ({ key: g.key, text: pairText(g) }))
     .filter((p) => p.text && havePairs.get(p.key) !== textHash(p.text));
   for (let i = 0; i < pairs.length; i += batch) {
+    if (!open()) return done;
     const slice = pairs.slice(i, i + batch);
-    const vecs = await embedTextBatch(slice.map((p) => p.text));
+    const vecs = await embedTextBatch(slice.map((p) => p.text), { owner: userId });
     if (!vecs.some(Boolean)) return done;
     done.pairs += pairVectors.save(userId, slice.map((p, k) => (vecs[k]
       ? { id: p.key, vector: vecs[k], meta: { ...embeddingMeta(p.text, vecs[k]), source_hash: textHash(p.text) } } : null)).filter(Boolean));

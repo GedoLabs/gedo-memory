@@ -74,6 +74,19 @@ describe('K0 · 笔记生命周期', () => {
     expect(events.filter(e => e.event === 'mastery_changed')).toHaveLength(2);
   });
 
+  it('替他存的正文是谁写的，只有服务端说得了：账上那一条多一格，笔记行不变；字段里自己报的不认', () => {
+    const u = user('author');
+    const claims = { written_by: 'gedo', writtenBy: 'gedo', actor: 'system' };
+    const own = createNote(u, { title: '复利', body: 'a', ...claims });
+    updateNote(u, own.id, { body: 'b', ...claims });
+    const saved = createNote(u, { title: '退租要点', body: 'a' }, { writtenBy: 'gedo' });
+    expect(Object.keys(saved)).toEqual(Object.keys(own));
+    expect(listEvents(u, { entityId: saved.id })).toMatchObject([{ event: 'created', actor: 'user', written_by: 'gedo' }]);
+    const ledger = listEvents(u, { entityId: own.id });
+    expect(ledger.map(e => e.actor)).toEqual(['user', 'user']);
+    expect(ledger.some(e => 'written_by' in e)).toBe(false);
+  });
+
   it('掌握度往下走 → 抛错，不静默忽略', () => {
     const u = user('down');
     const n = createNote(u, { title: 'x' });
@@ -163,6 +176,49 @@ describe('K0 · 有效期', () => {
     // 显式要才给
     expect(searchKnowledge(u, '复利', { includeExpired: true }).cards).toHaveLength(2);
   });
+
+  it('只给日期＝账号时区的那一天：起落在当天 00:00:00、止落在当天 23:59:59', () => {
+    const u = user('day-write');
+    const fields = { title: 'x', valid_from: '2026-12-20', valid_until: '2026-12-23' };
+    const at = (timezone) => { const n = createNote(u, fields, { timezone }); return [n.valid_from, n.valid_until]; };
+    expect(at('Asia/Singapore')).toEqual(['2026-12-19T16:00:00.000Z', '2026-12-23T15:59:59.000Z']);
+    expect(at('America/Los_Angeles')).toEqual(['2026-12-20T08:00:00.000Z', '2026-12-24T07:59:59.000Z']);
+    // 账号没设时区或设了认不出的：按 UTC 的那一天
+    for (const tz of [undefined, 'Mars/Base']) expect(at(tz)).toEqual(['2026-12-20T00:00:00.000Z', '2026-12-23T23:59:59.000Z']);
+  });
+
+  it('改的时候同一条规则；带时刻的原样，认不出的日期当没给', () => {
+    const u = user('day-patch');
+    const opts = { timezone: 'America/Los_Angeles' };
+    const n = createNote(u, { title: 'x' }, opts);
+    // 夏令时那一侧
+    expect(updateNote(u, n.id, { valid_until: '2027-07-01' }, opts).valid_until).toBe('2027-07-02T06:59:59.000Z');
+    expect(updateNote(u, n.id, { title: 'y' }, opts).valid_until).toBe('2027-07-02T06:59:59.000Z');
+    expect(updateNote(u, n.id, { valid_until: '2026-12-24T07:59:59.000Z' }, opts).valid_until).toBe('2026-12-24T07:59:59.000Z');
+    expect(updateNote(u, n.id, { valid_until: '2026-13-01' }, opts).valid_until).toBeNull();
+    expect(updateNote(u, n.id, { valid_until: null }, opts).valid_until).toBeNull();
+  });
+
+  // 有效期写 12-23：账号那里 12-23 的最后一刻还搜得到，过了零点搜不到。
+  // 早 / 晚两个时刻各是以前出错的地方：新加坡 12-23 早上 8 点、洛杉矶 12-22 下午 4 点起就搜不到了。
+  for (const [timezone, wasGoneAt, lastMinute, nextDay] of [
+    ['Asia/Singapore', '2026-12-23T00:00:01.000Z', '2026-12-23T15:59:30.000Z', '2026-12-23T16:00:00.000Z'],
+    ['America/Los_Angeles', '2026-12-23T00:00:01.000Z', '2026-12-24T07:59:30.000Z', '2026-12-24T08:00:00.000Z'],
+  ]) {
+    it(`到账号时区的那天结束才过期，新建的与旧数据一样（${timezone}）`, () => {
+      const fresh = user('day-new');
+      createNote(fresh, { title: '签证', valid_until: '2026-12-23' }, { timezone });
+      const legacy = user('day-old');
+      // 旧数据：只给日期的存成了 UTC 零点
+      expect(createNote(legacy, { title: '签证', valid_until: '2026-12-23T00:00:00.000Z' }, { timezone }).valid_until).toBe('2026-12-23T00:00:00.000Z');
+      for (const u of [fresh, legacy]) {
+        const found = (iso) => searchKnowledge(u, '签证', { timezone, now: Date.parse(iso) }).total;
+        expect(found(wasGoneAt)).toBe(1);
+        expect(found(lastMinute)).toBe(1);
+        expect(found(nextDay)).toBe(0);
+      }
+    });
+  }
 });
 
 describe('K0 · 卡片式检索', () => {

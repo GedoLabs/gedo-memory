@@ -55,7 +55,7 @@ test('layout：块渲染、转义、外壳按语言换页脚、未知块忽略',
 });
 
 test('registry：18 个模板三语都渲染得出来；未知模板抛；langRaw 归一化', () => {
-  assert.equal(TEMPLATE_NAMES.length, 18);   // 12-04 +2：account_suspended、account_restored（ACCOUNT_BAN_AND_APPEAL_2026-12）
+  assert.equal(TEMPLATE_NAMES.length, 19);   // 12-04 +2：account_suspended、account_restored（ACCOUNT_BAN_AND_APPEAL_2026-12）；12-13 +1：data_export_ready（代为导出）
   for (const name of TEMPLATE_NAMES) {
     for (const l of LANGS) {
       const r = renderEmail(name, l, { code: '111222', ref: 'GD-1', kind: 'new_login', count: 1, holdsSpot: true, signupUrl: 'https://gedo.ai/auth/signup', tier: 'pro', interval: 'monthly' });
@@ -224,6 +224,21 @@ test('account_suspended / account_restored：三语主题、限期写恢复日�
   assert.equal(renderEmail('account_restored', 'en', {}).subject, 'Your Gedo account has been restored');
 });
 
+test('data_export_ready：三语主题、下载按钮与可粘贴的链接都指向同一个地址、写到期时间与 72 小时、不许转发、中文用「你」无感叹号', () => {
+  const url = 'https://gedo.ai/api/public/v1/data-export/tok_abc';
+  for (const l of LANGS) {
+    const r = renderEmail('data_export_ready', l, { downloadUrl: url, expires: 'Dec 16, 2026, 10:00 AM UTC' });
+    assert.ok(r.html.split(url).length - 1 >= 2, `${l}：按钮与粘贴行都有`);
+    assert.ok(r.text.includes('Dec 16, 2026, 10:00 AM UTC'), `${l}：到期时间`);
+    assert.ok(r.text.includes('72'), `${l}：72 小时`);
+    assert.ok(r.text.includes('.gmp'), `${l}：说清是什么文件`);
+    assert.ok(!r.text.includes('您'), `${l}：不用「您」`);
+    assert.ok(!/[!！]/.test(r.subject + r.text), `${l}：无感叹号`);
+  }
+  assert.equal(renderEmail('data_export_ready', 'en', {}).subject, 'Your Gedo data export is ready');
+  assert.equal(renderEmail('data_export_ready', 'zh', {}).subject, '你的 Gedo 数据导出已备好');
+});
+
 test('account_suspended：原因类别五种 × 三语都有一行（认不出的按 other）；停续订 stopped / manual 各一句，别的不提', async () => {
   const { REASON_LABELS, RENEWAL_LINES } = await import('../../comms/email/templates/account-suspended.mjs');
   const REASONS = ['security_abuse', 'spam', 'fraud', 'harmful_content', 'other'];
@@ -247,4 +262,22 @@ test('account_suspended：原因类别五种 × 三语都有一行（认不出�
   }
   assert.ok(renderEmail('account_suspended', 'zh', { reason: 'spam' }).text.includes('原因：批量注册、群发或其他滥用。'));
   assert.ok(renderEmail('account_suspended', 'en', { reason: 'fraud' }).text.includes('Reason: Fraud or payment abuse.'));
+});
+
+test('account_deleted：停续订结果一句（stopped / manual 照抄停用信，none / already 说不会再扣费，skipped 与没给不提）；三语都写灾备快照约 56 天；中文用「你」无感叹号', async () => {
+  const { RENEWAL_LINES } = await import('../../comms/email/templates/account-suspended.mjs');
+  for (const l of SUPPORTED_EMAIL_LANGS) {
+    for (const state of ['stopped', 'manual']) {
+      assert.ok(renderEmail('account_deleted', l, { renewal: state }).text.includes(RENEWAL_LINES[state][l]), `${l}/${state}`);
+    }
+    const none = renderEmail('account_deleted', l, { renewal: 'none' }).text;
+    const quiet = renderEmail('account_deleted', l, { renewal: 'skipped' }).text;
+    const bare = renderEmail('account_deleted', l, {}).text;
+    assert.ok(none.length > bare.length, `${l}：none 有一句`);
+    assert.equal(quiet, bare, `${l}：skipped 不提`);
+    assert.ok(renderEmail('account_deleted', l, { renewal: 'already' }).text.length > bare.length, `${l}：already 有一句`);
+    assert.ok(bare.includes('56'), `${l}：灾备快照约 56 天`);
+  }
+  const zh = renderEmail('account_deleted', 'zh', { renewal: 'none' }).text;
+  assert.ok(!zh.includes('您') && !/[!！]/.test(zh), '中文用「你」、无感叹号');
 });

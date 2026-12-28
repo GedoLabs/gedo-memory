@@ -53,6 +53,10 @@ const { _postProcessTurn, executeTool } = await import('../../src/services/conve
 const { applyForget, finalizeForgets, undoForget, forgetUndoable, FORGET_UNDO_MS } = await import('../../src/memory/forget-request.mjs');
 const { undoCaptureMaterialised, undoCapturesBatch } = await import('../../src/memory/inbox.service.mjs');
 const { isForgotten } = await import('../../src/memory/forgotten.mjs');
+const { dropForgotten } = await import('../../src/memory/raw-hidden.mjs');
+const { applySupersede } = await import('../../src/memory/supersede.mjs');
+const { deleteEpisodeWithHistory } = await import('../../src/memory/capture.mjs');
+const { getMemoryStore } = await import('../../src/memory/store/index.mjs');
 const { listRawEntries } = await import('../../src/memory/raw-layer.mjs');
 const { reviewConversationWindow } = await import('../../src/services/review-extract.service.mjs');
 const Mem = await import('../../src/memory/memory-file.service.mjs');
@@ -148,6 +152,79 @@ describe('③b 撤销窗口在服务端也算数', () => {
     expect(r.failed).toEqual([{ id: capture.id, error: 'not_undoable' }]);
     expect(eps(u).some((e) => e.id === sam.id)).toBe(false);
     expect(store.getCapture(u.id, capture.id).status).toBe('saved'); // 留给夜里真删
+  });
+});
+
+describe('⑨ 对话里系统抄着的那几份，认哪几个编号（1.0 第 1 批 后 2 §2.5）', () => {
+  const later = () => Date.now() + FORGET_UNDO_MS + 1000;
+  const copies = (u, now = later()) => [...getMemoryStore().forgottenCopies(u.id, now)];
+  const undo = async (u, capture) => { await undoCaptureMaterialised(u, capture); return store.updateCapture(u.id, capture.id, { status: 'undone', decided_at: new Date().toISOString() }); };
+
+  it('过了时限才算数；撤销就划掉；「以后别提」的没删，不算', async () => {
+    const u = freshUser();
+    const sam = await seedSam(u);
+    const { capture } = applyForget(u, { episodeIds: [sam.id] });
+    expect(copies(u, Date.now())).toEqual([]);
+    expect(copies(u)).toContain(sam.id);
+    await undo(u, capture);
+    expect(copies(u)).toEqual([]);
+    applyForget(u, { episodeIds: [sam.id], mode: 'suppress' });
+    expect(copies(u)).toEqual([]);
+    expect(copies(freshUser())).toEqual([]);
+  });
+
+  it('改过的每一版、「记住」那次的回执、等你确认的那一行，各写各的编号，都算；别的记忆不算', async () => {
+    const u = freshUser();
+    const sam = await seedSam(u);
+    const v2 = Mem.addEpisode(u.id, { type: 'important_info', contentRaw: 'My ex is called Samuel' });
+    applySupersede(u.id, { newEpisodeId: v2.id, targetIds: [sam.id] });
+    const said = caps(u, 'memory').find((c) => c.episode_id === sam.id);
+    const miso = eps(u).find((e) => e.content_raw.includes('Miso'));
+    applyForget(u, { episodeIds: [v2.id], rawItems: [{ id: 'raw_1', conversation_id: 'c1', turn_id: 't1' }] });
+    const expected = [v2.id, sam.id, sam.legacy_item_id, said.id, said.memory_item_id, 'raw_1'].filter(Boolean);
+    expect(expected.length).toBeGreaterThanOrEqual(5);
+    expect(copies(u).sort()).toEqual([...new Set(expected)].sort());
+    expect(copies(u)).not.toContain(miso.id);
+    finalizeForgets(u.id, { now: later() });
+    expect(copies(u).sort()).toEqual([...new Set(expected)].sort());
+  });
+
+  it('以前忘掉的没有这一笔：夜里补上，早就真删了的也补', async () => {
+    const u = freshUser();
+    const sam = await seedSam(u);
+    const said = caps(u, 'memory').find((c) => c.episode_id === sam.id);
+    const { capture } = applyForget(u, { episodeIds: [sam.id] });
+    finalizeForgets(u.id, { now: later() });
+    dropForgotten(u.id, capture.id);
+    expect(copies(u)).toEqual([]);
+    expect(finalizeForgets(u.id, { now: later() })).toEqual({ finalized: 0, deleted: 0 });
+    expect(copies(u).sort()).toEqual([sam.id, said.id, said.memory_item_id].filter(Boolean).sort());
+  });
+
+  it('撤销了又忘一次：另一张回执，还能撤，过了时限真删；忘两条撤了、再只忘一条也是', async () => {
+    const u = freshUser();
+    const sam = await seedSam(u);
+    const miso = eps(u).find((e) => e.content_raw.includes('Miso'));
+    const first = applyForget(u, { episodeIds: [sam.id, miso.id] }).capture;
+    await undo(u, first);
+    const second = applyForget(u, { episodeIds: [sam.id] }).capture;
+    expect([second.id === first.id, second.status, forgetUndoable(second)]).toEqual([false, 'saved', true]);
+    await undo(u, second);
+    const third = applyForget(u, { episodeIds: [sam.id] }).capture;
+    expect([[first.id, second.id].includes(third.id), third.status]).toEqual([false, 'saved']);
+    expect(finalizeForgets(u.id, { now: later() })).toEqual({ finalized: 1, deleted: 1 });
+    expect(eps(u, { includeExcluded: true }).map((e) => e.id)).toEqual([miso.id]);
+  });
+
+  it('撤销「记住」的那条采集多记一笔 taken_back；后来把记忆删了的没有', async () => {
+    const u = freshUser();
+    const sam = await seedSam(u);
+    const miso = eps(u).find((e) => e.content_raw.includes('Miso'));
+    const [a, b] = [sam, miso].map((e) => caps(u, 'memory').find((c) => c.episode_id === e.id));
+    await undo(u, a);
+    deleteEpisodeWithHistory({ store, userId: u.id, episodeId: miso.id });
+    const [x, y] = [a, b].map((c) => store.getCapture(u.id, c.id));
+    expect([x.status, x.taken_back, y.status, y.taken_back]).toEqual(['undone', true, 'undone', undefined]);
   });
 });
 

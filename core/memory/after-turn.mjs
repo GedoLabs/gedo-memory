@@ -11,7 +11,7 @@
  * 第二件：回合后的记忆抽取（旧 conversation.service _postProcessTurn，原样搬在 src/services/conversation.service.mjs）。
  *   · 只跑文字回合（channel 'text'）里正常结束的（outcome.status 'done'）——旧树里中途断开 / 出错的流走不到这一步，
  *     通话与后台工作单也从不走它；
- *   · 旧编排器在工具环里收的三样（本轮工具建过的标题、capture_memory 存下的原文、forget_memory 忘掉的内容）
+ *   · 旧编排器在工具环里收的三样（本轮工具建过的标题、写下的那几句（recordedTexts）、forget_memory 忘掉的内容）
  *     这里从 outcome.toolCalls 重收，口径同旧 6100–6116 行；助手正文、两条消息 id 来自 outcome.text / outcome.persisted；
  *   · 出的候选经 ctx.emit('memory_candidate', { memory_candidate }) 在 done 帧之前流给还开着的连接（线上形状同旧 SSE）。
  * 第三件：每日一问的守卫落盘（上下文块 context.mjs 出过一问、这一轮正常走完才写 settings.daily_probe）；
@@ -25,6 +25,7 @@ import { _postProcessTurn } from './src/services/conversation.service.mjs';
 import { Store } from './src/lib/store.mjs';
 import { takePendingDailyProbe } from './context.mjs';
 import { askV2Enabled, settleChatProbe } from './src/memory/asks.service.mjs';
+import { recordedTexts } from './src/memory/capture.mjs';
 import { CITATION_RE } from './src/memory/context-builder.mjs';
 import { tierSweepEnabled, citedEpisodeIds } from './src/memory/tier-maintenance.mjs';
 import { getMemoryStore } from './src/memory/store/index.mjs';
@@ -70,7 +71,7 @@ export function toolFacts(toolCalls) {
     for (const t of (Array.isArray(result.draft_titles) ? result.draft_titles : [])) {
       if (t) toolCreatedTitles.add(normalizeForDedup(t));
     }
-    if (tc.name === 'capture_memory' && result.memory?.content_raw) toolCapturedMemories.push(String(result.memory.content_raw).slice(0, 200));
+    toolCapturedMemories.push(...recordedTexts(result));
     if (tc.name === 'forget_memory' && Array.isArray(result.forgotten_contents)) forgottenContents.push(...result.forgotten_contents);
   }
   return { toolCreatedTitles, toolCapturedMemories, forgottenContents };

@@ -13,7 +13,7 @@ import publicSurface from '../../contract/public.json' with { type: 'json' };
 
 const INDEX = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'llm', 'index.mjs');
 
-const ADDED = ['stream', 'createStream', 'registerKeyProvider', 'registerLlmTasks', 'listTasks', 'registerStrictSchema', 'strictSchemaFor'];
+const ADDED = ['stream', 'createStream', 'registerKeyProvider', 'registerLlmTasks', 'listTasks', 'registerStrictSchema', 'strictSchemaFor', 'registerUsageLedger', 'withUsageAttribution', 'meterUsage', 'meterEmbedding'];
 
 test('干净 env 的子进程里 import llm/index.mjs 不抛，且 import 期不建 router / provider', () => {
   const code = `const m = await import(${JSON.stringify(INDEX)}); console.log('EXPORTS ' + JSON.stringify(Object.keys(m).sort()));`;

@@ -20,7 +20,7 @@ let _store = null;
 const store = () => (_store ??= Store());
 
 export const NOTIFICATION_PREF_CATEGORIES = [
-  'brief', 'task', 'stuck', 'care', 'reflection', 'memory', 'visitor', 'account', 'world',
+  'brief', 'task', 'stuck', 'care', 'reflection', 'memory', 'visitor', 'account', 'world', 'opening',
 ];
 
 // system（运营广播）不进用户可配矩阵，默认推送，由 decidePush 的类目默认兜底。
@@ -38,6 +38,8 @@ export const DEFAULT_NOTIFICATION_PREFS = Object.freeze({
     account:    Object.freeze({ push: true }),   // UI 置灰，不可关
     // Gedo 分身世界：「停下等你」「走完了」两句。世界没开（或冻结）时开关整行藏起来（见下）
     world:      Object.freeze({ push: true }),
+    // 智伴先开口：当天没打开首页的，晚上推一条不带内容的
+    opening:    Object.freeze({ push: true }),
   }),
   quiet_hours: Object.freeze({ enabled: true, start: '22:00', end: '08:00' }),
 });
@@ -52,9 +54,10 @@ export const DEFAULT_NOTIFICATION_PREFS = Object.freeze({
  *   memory —— 从来没有生产者（PUSH plan 里「N 条记忆待确认」的 P2 汇总没做）
  *   world —— Gedo 分身世界没有一个在开（关、冻结、开源构建没有世界）时没有生产者（方案 §17.2 第 9 面）；
  *            可以传 userId：世界开着但这个人不在名单里，也不露
+ *   opening —— 有生产者，但不在这张单子里：它的开关跟「智伴主动找你」摆在一起，露不露由 GET /v1/companion/opening 说
  */
 export function availableNotificationCategories(env = process.env, { userId = null } = {}) {
-  const retired = new Set(['stuck', 'care', 'memory']);
+  const retired = new Set(['stuck', 'care', 'memory', 'opening']);
   if (env.DAILY_BRIEF_ENABLED === 'false') retired.add('brief');
   let worldOpen = false;
   try { worldOpen = getCloudHook('worlds.notificationsOpen')?.(userId) === true; } catch { worldOpen = false; }

@@ -50,7 +50,7 @@ test('http/ 下每个文件单独 import 不抛（定位哪一个坏了）', asy
   }
 });
 
-test('index.mjs 的导出面 = public.json 的 http 口径 + 搬入后新开的口径（RAW_PAGE_CSP、serve-upload 五件；静态比对，不依赖别的子模块能不能 import）', () => {
+test('index.mjs 的导出面 = public.json 的 http 口径 + 搬入后新开的口径（RAW_PAGE_CSP、serve-upload 五件、memoryWriteAllow、announceWrite；静态比对，不依赖别的子模块能不能 import）', () => {
   const src = fs.readFileSync(path.join(HTTP_DIR, 'index.mjs'), 'utf8');
   const exported = new Map();   // symbol → 来源文件
   for (const m of src.matchAll(/export\s*\{([^}]*)\}\s*from\s*'\.\/([^']+)'/g)) {
@@ -66,10 +66,11 @@ test('index.mjs 的导出面 = public.json 的 http 口径 + 搬入后新开的�
   const missing = [...expected].filter((s) => !exported.has(s));
   assert.deepEqual(missing, [], `public.json 里有、index.mjs 没导出：${missing.join(', ')}`);
   const extra = [...exported.keys()].filter((s) => !expected.has(s));
-  // 口径之外只许多出这两处（别的要先加进 public.json）：下沉的 RAW_PAGE_CSP，和 11-10 认领的上传件回发（serve-upload.mjs：avatar / chat 点名的 http.serveUpload）
+  // 口径之外只许多出下面点名的这几处（别的要先加进 public.json）：下沉的 RAW_PAGE_CSP，和 11-10 认领的上传件回发（serve-upload.mjs：avatar / chat 点名的 http.serveUpload）
   const SERVE_UPLOAD = ['PAGE_WRAP_MAX_BYTES', 'createServeUpload', 'createUploadRoutes', 'registerPageWrap', 'uploadDisplayName'];
   // 11-17 阶段 B：skills 换装要 isActiveUpload（壳页判「这个上传件会被当文档直开」，与 serve-upload 同一判据）
-  assert.deepEqual(extra.sort(), ['RAW_PAGE_CSP', 'isActiveUpload', ...SERVE_UPLOAD].sort(), '口径之外只许多出下沉的 RAW_PAGE_CSP、serve-upload 五件与 isActiveUpload');
+  // 12-22：手动写入记忆的按人限速（记忆引擎的两条写入路由用，Free 记忆不设上限之后由它挡脚本）
+  assert.deepEqual(extra.sort(), ['RAW_PAGE_CSP', 'announceWrite', 'isActiveUpload', 'memoryWriteAllow', ...SERVE_UPLOAD].sort(), '口径之外只许多出下沉的 RAW_PAGE_CSP、serve-upload 五件、isActiveUpload、memoryWriteAllow 与 announceWrite');
   assert.equal(exported.get('RAW_PAGE_CSP'), 'csp.mjs');
   for (const s of SERVE_UPLOAD) assert.equal(exported.get(s), 'serve-upload.mjs', s);
   // 每个源文件都真的存在

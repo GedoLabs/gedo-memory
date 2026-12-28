@@ -210,12 +210,14 @@ describe('④ 生产方接线', () => {
     emit('memory.inbox_changed', { user_id: u });
     emit('memory.sources_changed', { user_id: u });
     emit('memory.sources_changed', { user_id: u });
+    noticeChanged(u, 'waiting');
+    noticeChanged(u, 'waiting');
     noticeChanged(u, 'world', { world_id: 'river_bend' });
     noticeChanged(u, 'world', { world_id: 'river_bend' });
     emit('kernel.notice_changed', { user_id: u, kind: 'world', world_id: 'harbor' });
     await wait(350);
     const got = res.events('notice').map((f) => f.data);
-    assert.deepEqual(got.map((d) => d.kind).sort(), ['inbox', 'notification', 'sources', 'world', 'world']);
+    assert.deepEqual(got.map((d) => d.kind).sort(), ['inbox', 'notification', 'sources', 'waiting', 'world', 'world']);
     assert.deepEqual(got.filter((d) => d.kind === 'world').map((d) => d.world_id).sort(), ['harbor', 'river_bend']);
     for (const d of got) assert.deepEqual(Object.keys(d).sort(), d.kind === 'world' ? ['kind', 'seq', 'type', 'world_id'] : ['kind', 'seq', 'type']);
   });

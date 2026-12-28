@@ -79,6 +79,27 @@ export function worldReadCases(ctx) {
     expect(stage).not.toMatch(/阳光|3 栋|2 单元/);
   });
 
+  it('G1 这条记忆自己标的地点（12-22）：只到城和国家、带上谁标的；人生大事自己有地点的不另给，认不出城的、带敏感类收起来的不给', async () => {
+    const { h, api, U } = ctx();
+    const put = (contentRaw, n, place, extra = {}) => h.seedEpisode(U.u1, { contentRaw, authority: 'user_authored', createdAt: day(n), annotations: { place }, ...extra });
+    const tokyo = await put('在东京办了一次客户工作坊', 1, { name: '东京涩谷某大厦 3 楼', city: '东京', country: 'JP' });
+    const mine = await put('在大阪见了老同学', 2, { name: '大阪', city: '大阪', country: 'JP', by: 'you' });
+    const both = await put('搬到了杭州', 3, { name: '上海', city: '上海', country: 'CN' }, { lifeEvent: { kind: 'relocation', provenance: 'user', place: { name: '杭州', city: '杭州', country: 'CN' } } });
+    const unknown = await put('在外婆家过年', 4, { name: '外婆家', city: null, country: null });
+    const sick = await put('在东京住院做了手术', 5, { name: '东京', city: '东京', country: 'JP' }, { lifeEvent: { kind: 'health', provenance: 'user' } });
+    const by = Object.fromEntries(api['reads.events'](U.u1, { share: world(api, { sensitive: 'summary' }) }).items.map((e) => [e.id, e]));
+    expect(by[tokyo.id].place).toEqual({ city: 'Tokyo', country: 'JP', by: 'gedo' });
+    expect(by[mine.id].place).toEqual({ city: 'Osaka', country: 'JP', by: 'you' });
+    expect(by[both.id].place).toBeUndefined();
+    expect(by[both.id].life_event.place).toMatchObject({ city: 'Hangzhou' });
+    expect(by[unknown.id].place).toBeUndefined();
+    expect(by[sick.id]).toMatchObject({ withheld: true });
+    expect(by[sick.id].place).toBeUndefined();
+    expect(JSON.stringify(by)).not.toMatch(/涩谷|外婆家"|某大厦/);
+    // 世界的默认档（敏感类不给）：带敏感类的整条都不出
+    expect(api['reads.events'](U.u1, { share: world(api) }).items.map((e) => e.id)).not.toContain(sick.id);
+  });
+
   it('G1 来源四等：七档 authority 各落哪一等（缺的不猜，落最低）', async () => {
     const { h, api, U } = ctx();
     const want = { user_authored: 'self_written', user_confirmed: 'self_confirmed', auto_saved: 'bulk_accepted', ai_adopted: 'bulk_accepted', external: 'auto_or_external' };
@@ -208,6 +229,15 @@ export function worldReadCases(ctx) {
     expect(api['reads.events'](U.u2, { share: world(api) }).items).toEqual([]);
   });
 
+  it('G1 整理时从正文里推的时间（12-22）：带 guessed；你自己写的、写明了的不带', async () => {
+    const { h, api, U } = ctx();
+    const guess = await h.seedEpisode(U.u1, { contentRaw: '上周五去了杭州', authority: 'user_authored', createdAt: day(5), eventTime: { value: '2026-10-09', precision: 'day', label: '上周五', approximate: true, guessed: true } });
+    const own = await h.seedEpisode(U.u1, { contentRaw: '2007 年学会了游泳', authority: 'user_authored', createdAt: day(6), eventTime: { value: '2007', precision: 'year' } });
+    const timeOf = (id) => api['reads.events'](U.u1, { share: world(api) }).items.find((x) => x.id === id)?.event_time ?? null;
+    expect(timeOf(guess.id)).toEqual({ value: '2026-10-09', precision: 'day', approximate: true, guessed: true });
+    expect(timeOf(own.id)).toEqual({ value: '2007', precision: 'year', approximate: true });
+  });
+
   // §9「P3 续二」②：没写年份的「大学毕业那年」「大二那年」按你给的锚点算出的那一段，锚点世界本来就看得到才给
   it('G1 算出的时间：出生年在基础事实里才给（带 inferred）；旧问卷的生日不给；碎片自己有年份的不动；关了推测不给', async () => {
     const { h, api, U } = ctx();
@@ -276,6 +306,28 @@ export function worldReadCases(ctx) {
     const hidden = api['reads.entities'](U.u1, { share: world(api, { people: 'hide' }) });
     expect(hidden.items.find((e) => e.id === keep.id)).toMatchObject({ type: 'person', relation: null });
     expect(() => api['reads.entities'](null)).toThrow(/userId/);
+  });
+
+  it('12-25 不给的那个人没了人物卡（删了、改成了别的类型）：写着他名字的事、家里点到他的那一位照样不给', async () => {
+    const { h, api, U } = ctx();
+    const shop = await h.seedEntity(U.u1, { type: 'org', name: '孙七小馆' });
+    for (const [n, contentRaw] of ['和孙七去了海边', '老孙搬来同住', '在孙七小馆吃了饭', '周末去爬山'].entries()) {
+      await h.seedEpisode(U.u1, { contentRaw, authority: 'user_authored', createdAt: day(n + 1) });
+    }
+    api['profile.update'](U.u1, { core_identity: { basics: { family: [{ name: '孙七', relation: '表哥', entity_id: 'gone-card' }, { name: '李小妹', relation: '妹妹' }] } } });
+    const read = (share) => [
+      api['reads.events'](U.u1, { share }).items.map((e) => e.summary),
+      api['reads.basics'](U.u1, { share }).basics.family,
+      api['reads.entities'](U.u1, { share }).items.map((e) => e.id),
+    ];
+    expect(read(world(api))).toEqual([['周末去爬山', '在孙七小馆吃了饭', '老孙搬来同住', '和孙七去了海边'], [{ relation: '表哥' }, { relation: '妹妹' }], [shop.id]]);
+    const kept = { exclude_people: ['gone-card'], people_names: [{ id: 'gone-card', name: '孙七', aliases: ['老孙'] }] };
+    expect(read(world(api, kept))).toEqual([['周末去爬山'], [{ relation: '妹妹' }], [shop.id]]);
+    // 名字没留下的只有编号认得出；从名单里拿掉的，留着的名字不算数
+    expect(read(world(api, { exclude_people: ['gone-card'] }))[1]).toEqual([{ relation: '妹妹' }]);
+    expect(read(world(api, { ...kept, exclude_people: [] }))[0]).toHaveLength(4);
+    // 名单里的那张卡不是人：它的名字也算
+    expect(read(world(api, { exclude_people: [shop.id] }))).toEqual([['周末去爬山', '老孙搬来同住', '和孙七去了海边'], [{ relation: '表哥' }, { relation: '妹妹' }], []]);
   });
 
   it('G2 属主隔离：别人的卡读不到', async () => {
@@ -529,6 +581,22 @@ export function worldReadCases(ctx) {
     expect(api['decisions.propose'](U.u1, { chosen: '搬去新加坡', decided_at: '2022-09' })).toEqual({ status: 'already', receipt_id: null, decision_id: mine.id });
     expect(() => api['decisions.propose'](U.u1, { question: '只有问题' })).toThrow(/chosen/);
     expect(() => api['decisions.propose'](undefined, { chosen: 'x' })).toThrow(/userId/);
+  });
+
+  it('12-23 decisions.add：你点出来的直接写下，带回看日期与来自哪条发现；拿掉只认这个人的', async () => {
+    const { api, U } = ctx();
+    const d = api['decisions.add'](U.u1, { question: '家里的事老改期', chosen: '家里的事只排周末', decided_at: '2026-12-23', dimensions: ['family'], review_at: '2027-01-22', from_finding: { key: 'gap:family', kind: 'dim_gap' } });
+    expect(d).toMatchObject({ chosen: '家里的事只排周末', source: 'user', review_at: '2027-01-22', from_finding: { key: 'gap:family', kind: 'dim_gap' }, decided_at: { value: '2026-12-23', precision: 'day' } });
+    const read = api['reads.decisions'](U.u1, { share: world(api) });
+    expect(read.items.map((x) => x.chosen)).toEqual(['家里的事只排周末']);
+    expect(JSON.stringify(read)).not.toMatch(/gap:family|review_at/); // 给世界的读口不带这两样
+    expect(() => api['decisions.add'](U.u1, { question: '只有问题' })).toThrow(/chosen/);
+    expect(api['decisions.get'](U.u1, d.id)).toMatchObject({ id: d.id, chosen: '家里的事只排周末', question: '家里的事老改期' });
+    expect(api['decisions.get'](U.u2, d.id)).toBe(null);
+    expect(api['decisions.remove'](U.u2, d.id)).toBe(false);
+    expect(api['decisions.remove'](U.u1, d.id)).toBe(true);
+    expect(api['decisions.remove'](U.u1, d.id)).toBe(false);
+    expect(api['decisions.get'](U.u1, d.id)).toBe(null);
   });
 
   it('11-26 计划闭合：过了日子的计划你说了做没做的带 plan_outcome；没说的不带', async () => {

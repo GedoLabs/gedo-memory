@@ -42,9 +42,9 @@ describe('gedo-memory 独立服务（真内核）', () => {
     for (const k of STORE_HANDLE_KEYS) expect(typeof svc.service.host.kernel.store[k], k).toBe('function');
   });
 
-  it('健康检查；137 条路由挂上（月度 / 年度概述 1 条 11-29 + 115 + 图鉴卡用处 11-14 + 回复偏好 2 条 11-16 + 时期 4 条 11-24 + 对不上 / 补时间 / 八维历史 5 条 11-24 + 确认八维的档 1 条 11-25 + 补细种类 1 条 11-25 + 决定 4 条 11-26 + 引导补齐答题 1 条 11-27 + 推测 1 条 11-27 + 回复下面那张小卡 1 条 11-27）', async () => {
+  it('健康检查；149 条路由挂上（没了卡、接着不给 AI 的人 2 条 12-26 + 「说一句就改」3 条、「Gedo 动过的」1 条 12-25 + 资料里写着的待办、删掉的笔记找回来各 1 条 12-25 + 「记忆」那几页 4 条 12-25 + 月度 / 年度概述 1 条 11-29 + 115 + 图鉴卡用处 11-14 + 回复偏好 2 条 11-16 + 时期 4 条 11-24 + 对不上 / 补时间 / 八维历史 5 条 11-24 + 确认八维的档 1 条 11-25 + 补细种类 1 条 11-25 + 决定 4 条 11-26 + 引导补齐答题 1 条 11-27 + 推测 1 条 11-27 + 回复下面那张小卡 1 条 11-27）', async () => {
     const r = await call('GET', '/healthz');
-    expect(r).toMatchObject({ status: 200, json: { ok: true, service: 'gedo-memory', routes: 137 } });
+    expect(r).toMatchObject({ status: 200, json: { ok: true, service: 'gedo-memory', routes: 149 } });
     expect(r.json.version).toMatch(/^\d+\.\d+\.\d+/);
   });
 

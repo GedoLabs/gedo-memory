@@ -119,7 +119,6 @@ describe('② 导出包', () => {
 describe('③ MCP profile_get（护照预览调的是同一个函数）', () => {
   it('带偏好；原话照常脱敏，来源记录 id 不被手机号正则误伤', () => {
     const u = newUser();
-    // 原话别用「能省就省」：脱敏的地址正则会把「能省就省」整个打成 [ADDRESS]（既有的误伤，不在这里修）。
     memory.saveLifePreferences(u.id, {
       ...PREFS,
       budget_band: { ...PREFS.budget_band, quote: '别太贵，有事打 13812345678' },
@@ -129,7 +128,7 @@ describe('③ MCP profile_get（护照预览调的是同一个函数）', () => 
     expect(redactDeep({ ref: RECORD_ID }, true).ref).not.toBe(RECORD_ID);
 
     const redacted = readProfile(u.id, { redactPii: true }).identity.extra.life_preferences;
-    expect(redacted.budget_band.quote).toBe('别太贵，有事打 [PHONE]');
+    expect(redacted.budget_band.quote).toBe('别太贵，有事打 (number hidden)');   // 这个账号没设语言，按英文写
     expect(redacted.budget_band.source_record_id).toBe(RECORD_ID);
     expect(redacted.budget_band.at).toBe(PREFS.budget_band.at);
     expect(redacted.diet).toEqual(EXPORTED.diet);

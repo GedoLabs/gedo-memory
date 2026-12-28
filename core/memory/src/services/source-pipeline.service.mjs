@@ -42,6 +42,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import * as Metrics from '../lib/metrics.mjs';
 import { deferJob } from '../lib/job-queue.mjs';
 import { chunkDocument, chunkConversations, cleanText, CONV_MAX_COUNT } from '../memory/chunking.mjs';
+import { quoteIn } from '../memory/source-marks.mjs';
+import { MAX_SOURCE_TODOS, isOwnWordsSource, newTodos, writtenOn } from '../memory/source-todos.mjs';
+import { accountTimezone, toWallClock } from '../lib/timezone.mjs';
 import { parseSourceInput, WARNINGS } from './source-parsers/index.mjs';
 import { ocrImage, describeImage } from './ocr.service.mjs';
 import { parseEventTimeFromText } from '../memory/event-time.mjs';
@@ -55,6 +58,8 @@ const memStore = getMemoryStore();
 const billing = createBillingService(store);
 
 const MAX_EXTRACT_PER_CHUNK = 8;
+/** 文档类每条多抄一句原文，回话比登记的 3000 长一截；截断一次整段要重问，比放宽贵。 */
+const DOC_MAX_TOKENS = 4000;
 const DEDUP_SCAN_LIMIT = 500;
 const MIN_CONFIDENCE = 0.6;
 const TEXT_PERSIST_CAP = 500_000;   // text.txt 落盘上限（单来源体积恒定哲学）
@@ -71,6 +76,14 @@ const ENTITY_TYPES = ['person', 'pet', 'object', 'place', 'event', 'org', 'other
 class CanceledError extends Error {
   constructor() { super('canceled'); this.code = 'CANCELED'; }
 }
+
+/** 他读到一半关掉了（标了敏感、关掉了「发给模型」）：停在这儿，不是失败。 */
+class ClosedToAiError extends Error {
+  constructor() { super('closed to ai'); this.code = 'CLOSED_TO_AI'; }
+}
+
+/** 这一刻还许不许把它交给模型。读一份要好几分钟，他随时可能在详情里改，所以每送一次之前现看，不拿开头那份 meta 判。 */
+const openToAi = (userId, sourceId) => mayProcessWithAI(SourceStore.getSource(userId, sourceId));
 
 // ── 提取 prompt：对话类沿用旧管线措辞（含既有教训），文档类为新变体 ─────────
 
@@ -96,7 +109,7 @@ function conversationSystemPrompt(lang, existingSample, { adopted = true } = {})
   ].filter(Boolean).join('\n');
 }
 
-function documentSystemPrompt(lang, existingSample) {
+function documentSystemPrompt(lang, existingSample, { todos = 0 } = {}) {
   return [
     '你在帮用户把一段 TA 提供的资料（博客文章/个人文档/网页正文）提炼成用户的长期记忆碎片。',
     '资料默认由用户本人撰写或与其密切相关。只提炼「关于用户本人」的稳定信息：身份/经历/特质/偏好/价值观/人际关系/重要事件；忽略科普性内容、转载观点、与用户无关的叙述。',
@@ -105,7 +118,7 @@ function documentSystemPrompt(lang, existingSample) {
       ? `用户已有以下记忆（语义重复的绝对不要再输出，即使措辞不同）：\n${existingSample}`
       : '',
     '输出 JSON 数组（无其他文字），每项：',
-    '{ "kind": "memory"|"entity_fact", "type": "important_info"|"personal_trait"|"key_event"|"date_reminder", "content": "一句话（≤80字）", "when": "仅 memory，可选", "life_event": "仅 memory，可选", "entity_name": "仅 entity_fact：人物/宠物/地点名", "entity_type": "仅 entity_fact，可选: person|pet|object|place|event|org", "fact_key": "仅 entity_fact", "fact_value": "仅 entity_fact", "confidence": 0.0-1.0 }',
+    '{ "kind": "memory"|"entity_fact", "type": "important_info"|"personal_trait"|"key_event"|"date_reminder", "content": "一句话（≤80字）", "when": "仅 memory，可选", "life_event": "仅 memory，可选", "entity_name": "仅 entity_fact：人物/宠物/地点名", "entity_type": "仅 entity_fact，可选: person|pet|object|place|event|org", "fact_key": "仅 entity_fact", "fact_value": "仅 entity_fact", "quote": "这一条出自哪一句，照抄原文（≤60字）", "confidence": 0.0-1.0 }',
     // 履历 / 简历 / 个人主页（分身页 v2 急修批）：时间、人生节点、任职事实原来都不抽，
     // 导进来的经历成不了分身页的候选（没年份不上时间轴，单位卡上没有职位与入职时间不成履历条目）。
     '资料里写明了时间的经历，在该项加 "when"："YYYY" 或 "YYYY-MM"（只填资料里写了的，不推算；一段经历有起止时取开始时间，并把起止写进 content）。',
@@ -113,6 +126,12 @@ function documentSystemPrompt(lang, existingSample) {
     '用户任职过的每一个单位，另外输出两条 entity_fact（entity_type="org"，entity_name=单位名）：fact_key="my_role"、fact_value=用户在那里的职位；fact_key="joined_at"、fact_value=入职年月（"YYYY-MM" 或 "YYYY"）。资料里没写的那一条不要输出。',
     '手机号、邮箱、住址、证件号、社交账号这类联系方式与证件信息不要提炼。',
     `每项都必须带 confidence 字段。最多输出 ${MAX_EXTRACT_PER_CHUNK} 项；没有可提炼内容就输出 []。`,
+    // 原文里标亮用的（12-25）：服务端拿它回这一段里对，差一个字都不标（source-marks.quoteIn）
+    'quote 从资料里照抄支撑这一条的那一句：一个字不改、不翻译、不省略，这一格不受后面输出语言的要求管；找不到对应的一句就留空。',
+    // 里面的待办（12-25）：只有你自己写的那几类才问，还能记几件就问几件；回来的由 source-todos.newTodos 把关
+    todos
+      ? `资料里写明用户自己接下来还要去做的具体事（要交、要买、要约、要回复这类），每件另外输出一项：{ "kind": "todo", "title": "做什么（≤30字）", "due": "写明了哪一天才填，YYYY-MM-DD；没写年份就填 MM-DD", "quote": "同上" }。最多 ${todos} 项，不占前面那 ${MAX_EXTRACT_PER_CHUNK} 项的名额，也不要再写成 memory。做完的、打了勾的、别人去做的、泛泛的愿望和建议都不要；没有就不输出。`
+      : '',
     // 名字是下一句「所有文字用账号语言」的例外（10-06 走查 I1：「小雨」被记成「Xiaoyu」）；
     // 语言指令仍留在最后一句。
     entityNameLine(normalizeLang(lang)),
@@ -268,15 +287,28 @@ function chunkDateLine(at) {
   return `这段对话发生在 ${day}（不是今天）。里面的「昨天」「下个月」「明年」按这一天换算成具体日期写进 content；已经过去的计划不要写成将来时。`;
 }
 
-/** 块级抽取（导入管线；外部会话写入的「只当候选」那一档也用它，记忆即服务 §3.4）。 */
-export async function extractFromChunk(kind, chunkText, lang, existingSample, { mail = false, coding = false, chat = null, at = null, adopted = true, meter = null } = {}) {
+/**
+ * 带计量器的抽取由调用方自己记账（recordExtractUsage 按资料 source_id 记 token 与成本、按块数算摄取预算）：那一次调用带
+ * ledger 'caller'，路由出口不再记一行（统计计划第 4 步「同一次调用不记两遍」；它没交回 usage 的那几次路由照记）。没计量器的（预览）照常由路由记。
+ */
+function meterLedger(meter) {
+  return meter ? { ledger: 'caller' } : undefined;
+}
+
+const isTodo = (it) => it?.kind === 'todo';
+
+/**
+ * 块级抽取（导入管线；外部会话写入的「只当候选」那一档也用它，记忆即服务 §3.4）。
+ * todos：文档类顺带问里面的待办，至多几件（0 ＝ 不问）；问到的排在最后，不占前面 MAX_EXTRACT_PER_CHUNK 项的名额。
+ */
+export async function extractFromChunk(kind, chunkText, lang, existingSample, { mail = false, coding = false, chat = null, at = null, adopted = true, meter = null, todos = 0 } = {}) {
   const llm = getLLMRouter();
   if (chat) {
     const boundary = randomBytes(6).toString('hex');
     const response = await llm.runTask('memory.import.doc', [
       { role: 'system', content: chatSystemPrompt(lang, existingSample, boundary, chat) },
       { role: 'user', content: `<<<CHAT_${boundary}>>>\n${chunkText.slice(0, 6000)}\n<<<END_CHAT_${boundary}>>>` },
-    ]);
+    ], meterLedger(meter));
     meter?.add(response);
     const parsed = response.json;
     return Array.isArray(parsed) ? parsed.slice(0, MAX_EXTRACT_PER_CHUNK) : [];
@@ -286,7 +318,7 @@ export async function extractFromChunk(kind, chunkText, lang, existingSample, { 
     const response = await llm.runTask('memory.import.doc', [
       { role: 'system', content: mailSystemPrompt(lang, existingSample, boundary) },
       { role: 'user', content: `<<<MAIL_${boundary}>>>\n${chunkText.slice(0, 6000)}\n<<<END_MAIL_${boundary}>>>` },
-    ]);
+    ], meterLedger(meter));
     meter?.add(response);
     const parsed = response.json;
     return Array.isArray(parsed) ? parsed.slice(0, MAX_EXTRACT_PER_CHUNK) : [];
@@ -295,18 +327,18 @@ export async function extractFromChunk(kind, chunkText, lang, existingSample, { 
   const system = [
     kind === 'conversations'
       ? (coding ? codingSystemPrompt(lang, existingSample) : conversationSystemPrompt(lang, existingSample, { adopted }))
-      : documentSystemPrompt(lang, existingSample),
+      : documentSystemPrompt(lang, existingSample, { todos }),
     dateLine,
   ].filter(Boolean).join('\n');
   const taskId = kind === 'conversations' ? 'memory.import' : 'memory.import.doc';
   const response = await llm.runTask(taskId, [
     { role: 'system', content: system },
     { role: 'user', content: chunkText.slice(0, 6000) },
-  ]);
+  ], kind === 'conversations' ? meterLedger(meter) : { ...meterLedger(meter), maxTokens: DOC_MAX_TOKENS });
   // 导入成本（12-06）：这一次调用的用量记进计量器（只有跑通的调用有；解析失败抛错的那次不算）
   meter?.add(response);
-  const parsed = response.json;
-  return Array.isArray(parsed) ? parsed.slice(0, MAX_EXTRACT_PER_CHUNK) : [];
+  const parsed = Array.isArray(response.json) ? response.json : [];
+  return [...parsed.filter((it) => !isTodo(it)).slice(0, MAX_EXTRACT_PER_CHUNK), ...parsed.filter(isTodo).slice(0, todos)];
 }
 
 /**
@@ -596,6 +628,13 @@ export async function originalTimeOf(buf, { mime = '', filename = '' } = {}) {
   }
 }
 
+/** 一段正文的头一行当名字：页码、分隔线这种不成话的跳过（至少两个字），折掉多余空白，最多 40 字（和粘贴文本同长）。 */
+function firstLineTitle(text) {
+  const lines = String(text || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const line = lines.find((l) => (l.match(/\p{L}/gu) || []).length >= 2) || '';
+  return line.slice(0, 40).trim();
+}
+
 async function stageTransform(userId, sourceId, meta, preParsed) {
   SourceStore.updateSource(userId, sourceId, { status: 'parsing' });
   let parsed = preParsed;
@@ -631,6 +670,7 @@ async function stageTransform(userId, sourceId, meta, preParsed) {
       // 只对聊天附件出描述（origin.channel==='chat'）：主动导入的资料多半是文档，
       // 给每张图都加一次视觉调用不划算。
       ocr: async (buf, { mime }) => {
+        if (!openToAi(userId, sourceId)) throw new ClosedToAiError();   // 认字就是把图交给模型
         const tier = billing.resolveUserTier(userId);
         const wantCaption = meta?.origin?.channel === 'chat';
         const [textRes, capRes] = await Promise.allSettled([
@@ -693,6 +733,9 @@ async function stageTransform(userId, sourceId, meta, preParsed) {
     if (privacy.level === 'normal') privacy.level = 'private';
     if (!privacy.reasons.includes('personal_chat')) privacy.reasons.unshift('personal_chat');
   }
+  // 规则给的只是初值。正文读了这一会儿，他可能已经亲手定过一档：留他的，理由照记规则判出来的
+  const now = SourceStore.getSource(userId, sourceId) || meta;
+  if (now.privacy_set_by === 'user') privacy.level = now.privacy_level;
 
   // 入站凭据清洗，在**入档之前**（I0-4）。此前只在候选层洗——档案层的正文与块里
   // key 原样躺着，会被档案检索命中、注入给模型、随导出带走；而为了不让它进模型，
@@ -722,7 +765,12 @@ async function stageTransform(userId, sourceId, meta, preParsed) {
 
   // 粘贴进来的聊天记录：贴的时候标题取的是第一行（一串日期和系统提示），换成解析器给的「WhatsApp · 对方」
   const pastedChat = meta.type === 'text' && !!parsed.personal_chat;
-  const titlePatch = ((!meta.title || pastedChat) && parsed.title) ? { title: String(parsed.title).slice(0, 160) } : {};
+  // 拍的照片没有文件名：拿读出来的头一行当名字。正文这时已经洗过凭据；敏感的（证件、卡）、他关掉「发给模型」的不拿——
+  // 那些字只留在正文里，名字会摆在清单上，智伴也看得到
+  const photoTitle = !meta.title && !parsed.title && privacy.level !== 'sensitive' && now.ai_processing_allowed !== false
+    && parsed.warnings?.includes(WARNINGS.OCR_FALLBACK) ? firstLineTitle(fullText) : '';
+  const autoTitle = parsed.title || photoTitle;
+  const titlePatch = ((!meta.title || pastedChat) && autoTitle) ? { title: String(autoTitle).slice(0, 160) } : {};
   // 隐私分级 + 原文指纹 + 识别警告（信任面 V3 §7 K-1/K-2/K-3）。
   // 时机就在这里：正文刚拿到、还没进提取也没进向量化——这三件都必须在
   // 「资料第一次被送去给模型」之前定下来。
@@ -731,7 +779,7 @@ async function stageTransform(userId, sourceId, meta, preParsed) {
   if (convTotal > convKept) parseWarnings.push(WARNINGS.CONVERSATIONS_TRUNCATED);
   if (charTotal > TEXT_PERSIST_CAP) parseWarnings.push(WARNINGS.TEXT_TRUNCATED);
   const warnings = [...new Set(parseWarnings)].slice(0, 12);
-  SourceStore.updateSource(userId, sourceId, {
+  const saved = SourceStore.updateSource(userId, sourceId, {
     ...titlePatch,
     // 没选平台、按形状认出来的聊天导出：补上平台标（来源列表据此显示 WhatsApp / LINE）
     ...(personalChat ? { personal_chat: personalChat, ...(!meta.platform ? { platform: personalChat.platform } : {}) } : {}),
@@ -742,7 +790,8 @@ async function stageTransform(userId, sourceId, meta, preParsed) {
     index_state: 'pending',
     // 续跑标记（I0-5）：分块已经落盘，下一次跑这个来源（限速后的下一个窗口、预览后
     // 确认、改判后重提、失败重试）直接用盘上的块，不再从头解析。
-    parsed: { kind: parsed.kind, chunk_count: chunks.length, at: new Date().toISOString() },
+    // exported：解析器自己给了名字的，是认出来的某家导出（Kindle 标注、书单、日记…）或一张网页，不是你写的一份文件
+    parsed: { kind: parsed.kind, chunk_count: chunks.length, at: new Date().toISOString(), ...(parsed.title ? { exported: true } : {}) },
     extract_cursor: null,
     extract_totals: null,
     stats: {
@@ -757,7 +806,7 @@ async function stageTransform(userId, sourceId, meta, preParsed) {
     },
     progress: { chunks_total: chunks.length, chunks_done: 0, embedded: 0 },
   });
-  ingestImportedChatsRaw(userId, sourceId, meta, parsed, privacy.level);
+  if (saved) ingestImportedChatsRaw(userId, sourceId, saved, parsed);
   return { kind: parsed.kind, chunks, items: memoryItems, truncated: !!parsed.truncated };
 }
 
@@ -767,12 +816,12 @@ const RAW_IMPORT_MAX_CONVS = Math.max(0, Number(process.env.RAW_IMPORT_MAX_CONVS
 /**
  * 导入的聊天记录进原文层（B4）：逐条消息带原本的时刻，之后问起「我当时跟 ChatGPT 说过的那个」能按原话找回、
  * 按日期答。抽取只读最近 CONV_MAX_COUNT 段，原文层多收一些（RAW_IMPORT_MAX_CONVS）。向量在后台补。
- * 不进的：编程会话（10-21 拍板：原文不进检索）、不许给 AI 处理的资料（sensitive）、没有逐条消息的解析结果。
+ * 不进的：编程会话（10-21 拍板：原文不进检索）、不许给 AI 处理的资料（标了敏感、关掉了「发给模型」）、没有逐条消息的解析结果。
  */
-function ingestImportedChatsRaw(userId, sourceId, meta, parsed, privacyLevel) {
+function ingestImportedChatsRaw(userId, sourceId, meta, parsed) {
   if (parsed?.kind !== 'conversations' || !Array.isArray(parsed.convs) || !RAW_IMPORT_MAX_CONVS) return;
   if (SourceStore.isCodingSessionSource(meta)) return;
-  if (!mayProcessWithAI({ ...meta, privacy_level: privacyLevel })) return;
+  if (!mayProcessWithAI(meta)) return;
   const convs = parsed.convs
     .filter((c) => Array.isArray(c?.messages) && c.messages.length)
     .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
@@ -822,14 +871,7 @@ async function stageExtract(userId, sourceId, meta, kind, chunks, isCanceled, ba
   // 一旦进了模型就再也收不回来。它仍然入档案、仍然可以被用户自己检索到，
   // 只是不主动送去提取——「存下来」与「给 AI 看」是两件事。
   const fresh = SourceStore.getSource(userId, sourceId) || meta;
-  if (!mayProcessWithAI(fresh)) {
-    SourceStore.updateSource(userId, sourceId, {
-      status: 'done',
-      stats: { extract_skipped_privacy: 1 },
-    });
-    Metrics.incr('memory_extract_skipped_sensitive');
-    return { skipped: 'privacy', candidatesCreated: 0, entitiesSuggested: 0, lowConfidenceSkipped: 0, extractFailures: 0, autoAccepted: 0 };
-  }
+  if (!mayProcessWithAI(fresh)) throw new ClosedToAiError();
   // 拒绝过第三方 AI 共享的人（lib/ai-consent.mjs）：出站口本来就会拦，但拦在出站口
   // 的表现是每一块都「失败」，最后整份来源判成提取失败——用户看到的是一个坏掉的
   // 导入，而不是「你选了不让 AI 读」。在这里先认出来，照实记。
@@ -862,6 +904,7 @@ async function stageExtract(userId, sourceId, meta, kind, chunks, isCanceled, ba
   const meter = createExtractMeter();   // 导入成本（12-06）：这一批每块调用的用量
   let lowConfidenceSkipped = 0;  // < MIN_CONFIDENCE 被丢弃的条数（要给用户交代，不静默丢）
   let chunksDone = 0;
+  let closed = false;
   const baseDone = Number(base.chunks_done) || 0;
   const baseCandidates = Number(base.candidates_created) || 0;
   const baseEntities = Number(base.entities_suggested) || 0;
@@ -919,8 +962,15 @@ async function stageExtract(userId, sourceId, meta, kind, chunks, isCanceled, ba
     importedContents.some((c) => isNearDuplicate(c, content, 0.66))
     || existing.some((c) => isNearDuplicate(c, content, 0.66));
 
+  // 里面的待办（12-25）：每次都现读——问模型的那一会儿，你可能已经答了前面几段的
+  const asksTodos = kind === 'doc' && isOwnWordsSource(fresh);
+  const knownTodos = () => SourceStore.getSource(userId, sourceId)?.todos || [];
+  const dayOf = (at) => toWallClock(accountTimezone(userSettings), at).slice(0, 10);
+
   for (const chunk of chunks) {
     if (isCanceled()) throw new CanceledError();
+    // 读到一半他关掉了：剩下的不再送，已经读过的照算
+    if (!openToAi(userId, sourceId)) { closed = true; break; }
 
     if (kind === 'conversations' && !coding) {
       // Twin 语料收割（仅已签独立同意时生效），失败绝不影响导入。编程会话不收（见上）
@@ -929,7 +979,9 @@ async function stageExtract(userId, sourceId, meta, kind, chunks, isCanceled, ba
 
     try {
       const sample = [existingSample, ...importedContents].join('\n').slice(0, 6000);
-      const items = await extractFromChunk(kind, chunk.text, lang, sample, { mail, coding, chat, at: chunk.meta?.at ?? null, meter });
+      const todos = asksTodos ? Math.max(0, MAX_SOURCE_TODOS - knownTodos().length) : 0;
+      const said = await extractFromChunk(kind, chunk.text, lang, sample, { mail, coding, chat, at: chunk.meta?.at ?? null, meter, todos });
+      const items = said.filter((it) => !isTodo(it));
       // 邮件提出来的候选不带网址（提示词里说了不写，这里再兜一道：说了不算数的那一次才是要防的）。
       if (mail) {
         for (const it of items) {
@@ -950,11 +1002,23 @@ async function stageExtract(userId, sourceId, meta, kind, chunks, isCanceled, ba
         chunk_i: Number.isInteger(chunk.i) ? chunk.i : null,
         captured_at: new Date().toISOString(),
       }]);
+      // 出自哪一句（12-25）：只有文档类的说明要了这一格；对不上原文的不要，界面就不标
+      const quoteOf = (it) => {
+        const quote = kind !== 'conversations' && !mail && !chat ? quoteIn(chunk.text, it.quote) : null;
+        return quote ? { quote } : {};
+      };
       // 入站凭据清洗（信任面 V0，§4.6）：导入的会话导出里最常见的就是用户当初
       // 贴给模型看的 key。清在进候选之前——一旦落库它就会被检索、注入、导出。
-      for (const it of items) {
-        const n = scrubFields(it, ['content', 'fact_value']);
+      for (const it of said) {
+        const n = scrubFields(it, ['content', 'fact_value', 'title']);
         if (n) Metrics.incr('memory_secret_scrubbed', n);
+      }
+      if (todos) {
+        const known = knownTodos();
+        const found = newTodos(said.filter(isTodo), {
+          passage: chunk.text, chunk_i: chunk.i ?? null, known, from: writtenOn(fresh, dayOf(fresh.created_at)), today: dayOf(new Date()),
+        });
+        if (found.length) SourceStore.updateSource(userId, sourceId, { todos: [...known, ...found] });
       }
       for (const it of items) {
         // 模型偶发漏掉 confidence 字段（qwen3 实测）：缺省视为 0.8（正常置信），
@@ -987,6 +1051,7 @@ async function stageExtract(userId, sourceId, meta, kind, chunks, isCanceled, ba
               // 模型漏 entity_type 时不默认 person：错标"人物"比"其他"更误导（实测乌龙茶被标人物）
               entity_type: ENTITY_TYPES.includes(it.entity_type) ? it.entity_type : (matched?.entity_type || 'other'),
               k, v,
+              ...quoteOf(it),
             },
           });
           if (capture && !seenCaptureIds.has(capture.id) && capture.source_id === sourceId) {
@@ -1021,6 +1086,7 @@ async function stageExtract(userId, sourceId, meta, kind, chunks, isCanceled, ba
             ...(lifeEvent ? { life_event: lifeEvent } : {}),
             // 这句话是哪天说的（B4）：收下时当碎片的记下时间，旧聊天里的事不再被当成今天刚说的
             ...(chunk.meta?.at > 0 ? { said_at: new Date(chunk.meta.at).toISOString() } : {}),
+            ...quoteOf(it),
           },
         });
         if (capture && !seenCaptureIds.has(capture.id) && capture.source_id === sourceId) {
@@ -1047,7 +1113,27 @@ async function stageExtract(userId, sourceId, meta, kind, chunks, isCanceled, ba
     });
   }
 
-  return { skipped: null, candidatesCreated, entitiesSuggested, extractFailures, autoAccepted, lowConfidenceSkipped, meter };
+  return { skipped: null, sent: chunksDone, closed, candidatesCreated, entitiesSuggested, extractFailures, autoAccepted, lowConfidenceSkipped, meter };
+}
+
+/**
+ * 他关掉了，这份读到这里为止：读过的照算，有等他点头的候选就停在「待确认」。
+ * 一块都没送出去的，两端照旧说「没有提取：……没有发给 AI」（extract_skipped_privacy）；送过几块的那句就不对了，另记一格
+ * （extract_stopped_privacy），游标留着，放开以后「提取记忆」从停下的地方接着读。
+ */
+function stopClosed(userId, sourceId) {
+  const { extract_cursor: cursor, extract_totals: totals } = SourceStore.getSource(userId, sourceId) || {};
+  SourceStore.updateSource(userId, sourceId, {
+    status: (totals?.candidates_created || 0) > (totals?.auto_accepted || 0) ? 'review' : 'done',
+    stats: {
+      ...(cursor?.next > 0
+        ? { extract_stopped_privacy: 1, extract_failures: totals.extract_failures, accepted: totals.auto_accepted, low_confidence_skipped: totals.low_confidence_skipped }
+        : { extract_skipped_privacy: 1 }),
+      throttled: false,
+      throttle_reason: null,
+    },
+  });
+  Metrics.incr('memory_extract_skipped_sensitive');
 }
 
 // ── 任务与来源对账（I0-6）────────────────────────────────────────────────────
@@ -1264,35 +1350,36 @@ export async function runSourceIngest(job, ctx) {
         entities_suggested: totals.entities_suggested,
         auto_accepted: totals.auto_accepted,
       });
-      // 隐私档或 AI 共享同意拦下的：stageExtract 已照实写了原因与状态，不记用量。
+      // AI 共享同意拦下的：stageExtract 已照实写了原因与状态，不记用量。
       if (r.skipped) return;
 
-      // 一整批全部失败＝服务不可用（模型挂了、网断了），不是「这份资料没东西」。
+      // 送出去的全部失败＝服务不可用（模型挂了、网断了），不是「这份资料没东西」。
       // 记成失败才能重试；游标不前进，重试从这一批接着来。用量也不记——失败的块
       // 不该占用户的提取窗口。
-      if (batch.length > 0 && r.extractFailures === batch.length) {
+      if (r.sent > 0 && r.extractFailures === r.sent) {
         // 进度退回这一批开始前：stageExtract 每块都往前数（失败的也数），不退回的话失败的
         // 来源显示「100/100 块」，看上去像全读完了、只是没提出东西。
         SourceStore.updateSource(userId, sourceId, { progress: { chunks_done: start } });
-        const e = new Error(`提取全部失败（${batch.length} 块）`);
+        const e = new Error(`提取全部失败（${r.sent} 块）`);
         e.code = 'EXTRACT_FAILED';
         throw e;
       }
 
       // 记提取用量：成功的块数 = 有效的 LLM 调用数，0 分事件（不计费），供 T1 预算统计
       // 行上带这一批的 token、成本与来源 id（导入成本，12-06）
-      recordExtractUsage(userId, batch.length - r.extractFailures, { billing, meter: r.meter, sourceId });
+      recordExtractUsage(userId, r.sent - r.extractFailures, { billing, meter: r.meter, sourceId });
 
       totals.candidates_created += r.candidatesCreated;
       totals.entities_suggested += r.entitiesSuggested;
       totals.auto_accepted += r.autoAccepted;
       totals.extract_failures += r.extractFailures;
       totals.low_confidence_skipped += r.lowConfidenceSkipped;
-      const next = start + batch.length;
+      const next = start + r.sent;
       SourceStore.updateSource(userId, sourceId, {
         extract_cursor: { next, total },
         extract_totals: totals,
       });
+      if (r.closed) throw new ClosedToAiError();
 
       if (next < total) {
         // 这一窗的额度用完了：剩下的等下一个窗口，状态回「排队中」，进度停在 next/total
@@ -1338,6 +1425,7 @@ export async function runSourceIngest(job, ctx) {
       SourceStore.updateSource(userId, sourceId, { status: 'canceled' });
       return;
     }
+    if (e instanceof ClosedToAiError) { stopClosed(userId, sourceId); return; }
     // T5：OCR 撞上摄取速率窗口是「排队中」而非「失败」（§8「限速 ≠ 限量」）。与
     // 提取预算同一处置，且同样**必须 return 不能 throw**——抛错会被队列记成 failed，
     // 延后当场失效。月度兜底（OCR_MONTHLY_CAP）不在此列：那时连块都没有，只能算失败。

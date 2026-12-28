@@ -99,7 +99,7 @@ const COMMON_PLACE_WORDS = [
   '小镇', '城镇', '乡镇', '古镇', '家乡', '故乡', '老乡', '乡下', '乡村', '同乡', '异乡', '他乡', '城乡', '回乡', '县城',
   '省钱', '省心', '省事', '省力', '省得', '节省', '反省', '省下',
   '手机号', '号码', '账号', '口号', '称号', '信号', '型号', '编号', '符号', '外号', '号召', '号称', '挂号', '公众号',
-  '马路', '公路', '道路', '走路', '出路', '思路', '网路', '线路', '铁路', '迷路', '赶路', '带路', '套路',
+  '马路', '公路', '道路', '走路', '问路', '认路', '让路', '探路', '半路', '夜路', '出路', '思路', '网路', '线路', '铁路', '迷路', '赶路', '带路', '套路',
 ].sort((a, b) => b.length - a.length);
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** 「小区」单说是常用词（老小区、我们小区），前面是名字时（阳光小区）是住址的一截，照旧遮。 */
@@ -305,6 +305,16 @@ function shapeLifeEvent(le, { people, share, cardIds, withheld }) {
 }
 
 /**
+ * 这条记忆自己标着的地点（12-22「认地点」第 3 步）：只到城和国家，带上谁标的——you 你改过或收下的更正，gedo 整理时标的（世界标「推测」）。
+ * 人生大事自己带着地点的不用这一格（shapeLifeEvent 给了）；认不出是哪座城的、收起来的（withheld）不给。
+ */
+function ownPlace(ep, withheld) {
+  if (withheld || !ep.place || typeof ep.place !== 'object' || ep.life_event?.place) return null;
+  const at = toCity(ep.place);
+  return at?.city ? { city: at.city, country: at.country, by: ep.place.by === 'you' ? 'you' : 'gedo' } : null;
+}
+
+/**
  * 主语（G9，世界总纲 §2.4.1）：这件事的主角不是你时，给你在不在场（role）与那个人的关系词——名字不出。
  * 卡对得上、出得去才带关系词和卡号；人一律隐去的范围、带敏感类扣下的条目只给 role。是你自己的事回 null（不落键）。
  */
@@ -374,12 +384,14 @@ export function shapeEvents({ episodes, visibleIds, entities, share, lifeOnly = 
     const withheld = sensitive.length > 0 && !(s.sensitive === 'full' && Share.isConfirmedAuthority(ep.authority));
     const et = ep.event_time && typeof ep.event_time === 'object' ? ep.event_time : null;
     const subject = shapeSubject(ep.subject, { people, share: s, cardIds, withheld });
+    const own = ownPlace(ep, withheld);
     return {
       id: String(ep.id),
       type: ep.type ?? null,
       recorded_at: ep.created_at ?? null,
       event_time: et && et.value
-        ? { value: et.value, precision: et.precision ?? null, approximate: et.approximate !== false }
+        // guessed（12-22）：整理时从正文里推的（「上周五」），你没点过头——世界标「推测」并问你一次
+        ? { value: et.value, precision: et.precision ?? null, approximate: et.approximate !== false, ...(et.guessed === true ? { guessed: true } : {}) }
         : inferredTimeOf(ep, { inferred, visibleIds, birthInBasics }),
       life_event: shapeLifeEvent(ep.life_event, { people, share: s, cardIds, withheld }),
       entity_ids: withheld ? [] : arr(ep.entity_ids).map(String).filter((id) => cardIds.has(id)),
@@ -393,6 +405,7 @@ export function shapeEvents({ episodes, visibleIds, entities, share, lifeOnly = 
       ...(sensitive.length ? { sensitive_classes: sensitive } : {}),
       // G9：主角不是你的才有这一格（role：present 在场 / hearsay 听说 / unsure 拿不准）
       ...(subject ? { subject } : {}),
+      ...(own ? { place: own } : {}),
       // 计划闭合（改版方案 §4.2 第 4 条，11-26）：过了日子的计划你说了做没做（done / missed）；做了的人生节点已经改成已发生
       ...(ep.plan_outcome === 'done' || ep.plan_outcome === 'missed' ? { plan_outcome: ep.plan_outcome } : {}),
     };
@@ -616,6 +629,7 @@ export function shapeBasics({ basics, periods, entities, share } = {}) {
   const s = shareOf(share);
   const b = basics && typeof basics === 'object' ? basics : {};
   const people = personCards(entities);
+  const left = Share.excludedPeopleOf(s, arr(entities));
   const cards = shareableCards(entities, s);
   const cardIds = new Set(cards.map((e) => String(e.id)));
   const allIds = new Set(arr(entities).map((e) => String(e?.id)));
@@ -629,7 +643,7 @@ export function shapeBasics({ basics, periods, entities, share } = {}) {
     if (!m || typeof m !== 'object') return [];
     const id = m.entity_id ? String(m.entity_id) : null;
     if (id && allIds.has(id) && !cardIds.has(id)) return [];
-    if (Share.mentionsExcluded(Share.excludedPeopleOf(s, people), { text: String(m.name || '') })) return [];
+    if (Share.mentionsExcluded(left, { ids: id ? [id] : [], text: String(m.name || '') })) return [];
     const relClass = isRelationshipRelation(m.relation) || Boolean(id && relCards.has(id));
     if (relClass && relHeld) return [];
     const relation = sensitiveHeld(m.relation, s) ? null : safeText(m.relation, people, s, 20);
@@ -642,7 +656,7 @@ export function shapeBasics({ basics, periods, entities, share } = {}) {
     if (!m || typeof m !== 'object') return [];
     const id = m.entity_id ? String(m.entity_id) : null;
     if (id && allIds.has(id) && !cardIds.has(id)) return [];
-    if (Share.mentionsExcluded(Share.excludedPeopleOf(s, people), { text: String(m.name || '') })) return [];
+    if (Share.mentionsExcluded(left, { ids: id ? [id] : [], text: String(m.name || '') })) return [];
     const relation = m.relation && !sensitiveHeld(m.relation, s) ? safeText(m.relation, people, s, 20) : null;
     return [{ relation: relation || 'sibling', ...(id && cardIds.has(id) ? { entity_id: id } : {}) }];
   });

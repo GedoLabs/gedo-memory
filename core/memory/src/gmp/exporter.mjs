@@ -43,12 +43,15 @@ import * as chatgptMemory  from './adapters/chatgpt_memory.mjs';
 import * as claudeProject  from './adapters/claude_project.mjs';
 import * as geminiGem      from './adapters/gemini_gem.mjs';
 import * as agentMemoryRepo from './adapters/agent_memory_repo.mjs';
-import { readProfile, recentMemories } from '../mcp/memory-reads.mjs';
+import { readProfile, recentMemories, closedFor, judgeClosed, openTurnsOf } from '../mcp/memory-reads.mjs';
 import { fromPreset } from '../lib/share-scope.mjs';
 import { getMemoryStore } from '../memory/store/index.mjs';
 import { Store } from '../lib/store.mjs';
 import { conversationToDoc } from '../services/conversations-source.service.mjs';
 import { readStoredGuesses } from '../memory/guess-store.mjs';
+import {
+  closedCount, withoutClosedEvidence, withoutClosedInProfile, withoutClosedCards, withoutClosedRecords, withoutClosedRules, withoutClosedGuesses, withoutClosedLife,
+} from '../memory/closed-outside.mjs';
 const { getProfile, listEpisodes } = getMemoryStore();
 const libStore = Store();
 
@@ -77,10 +80,11 @@ export function renderAdapterFor(userId, target) {
   const adapter = ADAPTERS[target];
   if (!adapter) return null;
   const profile = getProfile(userId);
+  const closed = closedFor(userId);
+  const judge = judgeClosed(userId, closed);
   const ctx = {
-    identity: pcpProfileToGmpIdentity(profile),
-    semantic: pcpProfileToGmpSemantic(profile),
-    procedural: ensureProcedural(getProcedural(userId)),
+    ...withoutClosedInProfile({ identity: pcpProfileToGmpIdentity(profile), semantic: pcpProfileToGmpSemantic(profile) }, closed, judge),
+    procedural: ensureProcedural(withoutClosedRules(getProcedural(userId), closed, judge)),
   };
   const max = adapter.default?.TARGET_MAX ?? adapter.TARGET_MAX ?? null;
   const empty = !String(chatgptMemory.render(ctx) || '').trim();
@@ -128,19 +132,22 @@ export async function buildPack(userId, opts = {}) {
   //
   // 「不让 AI 碰」的不进包（这个包常被整份交给另一个 AI；adapters/ 就是给它们的）——但不再**悄悄**不进：
   // 条数写进 manifest.extra.integrity.omitted，START-HERE 也说。超过 EPISODE_LIMIT 的同理（最旧的那些）。
+  // 只对外面的 AI 关上的也不进（12-25）：连它的旧版本、它出自的那几轮原话，和别处可能带着它的几段（memory/closed-outside.mjs）。
   const scanned = listEpisodes(userId, { limit: EPISODE_LIMIT + 1, includeSuperseded: true, includeExcluded: true });
   const truncatedEpisodes = scanned.length > EPISODE_LIMIT;
   const kept = truncatedEpisodes ? scanned.slice(0, EPISODE_LIMIT) : scanned;
-  const episodes = kept.filter((ep) => ep.ai_excluded !== true);
-  const excludedByOwner = kept.length - episodes.length;
-  const procedural = getProcedural(userId);
+  const closed = closedFor(userId);
+  const judge = judgeClosed(userId, closed);
+  const allowed = kept.filter((ep) => ep.ai_excluded !== true);
+  const excludedByOwner = kept.length - allowed.length;
+  const episodes = allowed.filter((ep) => !closed.ids.has(ep.id));
+  const procedural = withoutClosedRules(getProcedural(userId), closed, judge);
 
   // Translate to .gmp shapes.
-  const identity = pcpProfileToGmpIdentity(profile);
-  const semantic = pcpProfileToGmpSemantic(profile);
+  const { identity, semantic } = withoutClosedInProfile({ identity: pcpProfileToGmpIdentity(profile), semantic: pcpProfileToGmpSemantic(profile) }, closed, judge);
   const proceduralOut = ensureProcedural(procedural);
   // life: true＝带上一生那几样（extra.life_event 等，见 pcp-mapping lifeExtraOf）；只有导出要，连接器那条读口不要
-  const episodeDocs = episodes.map((ep) => pcpEpisodeToGmpEpisode(ep, { life: true }));
+  const episodeDocs = episodes.map((ep) => pcpEpisodeToGmpEpisode(withoutClosedEvidence(ep, closed), { life: true }));
 
   // Validate against v0.1 schemas — fail fast so we never ship a broken pack.
   const warnings = [];
@@ -169,7 +176,7 @@ export async function buildPack(userId, opts = {}) {
   // 在 manifest 之前算：它的条数与分片数要记进 stats。
   const conversationParts = opts.conversations === false
     ? []
-    : buildConversationParts(userId, warnings, opts.shardBytes);
+    : buildConversationParts(userId, warnings, opts.shardBytes, { closed, judge });
   const conversationCount = conversationParts.reduce((n, p) => n + p.count, 0);
 
   // 先把除 manifest 以外的每个文件按**最终写进包的那串文字**备好，再逐个算 SHA-256（第 1 批，可校验导出）：
@@ -189,7 +196,7 @@ export async function buildPack(userId, opts = {}) {
   // know it simply ignore the entry (readEntry required:false convention).
   let entityCount = null;
   try {
-    const entities = libStore.listEntities(userId);
+    const entities = withoutClosedCards(libStore.listEntities(userId), closed, judge);
     entityCount = entities.length;
     files.push(['entities.json', JSON.stringify({ version: '0.1.0', items: entities }, null, 2), entityCount]);
   } catch (e) {
@@ -201,7 +208,7 @@ export async function buildPack(userId, opts = {}) {
   // 数据可携带是信任底线（Dot 关停只给 30 天导出窗的教训）。
   let recordCount = null;
   try {
-    const records = await libStore.listRecords(userId, { limit: 100000 });
+    const records = withoutClosedRecords(await libStore.listRecords(userId, { limit: 100000 }), closed);
     recordCount = records.length;
     files.push(['records.json', JSON.stringify({ version: '0.1.0', items: records }, null, 2), recordCount]);
   } catch (e) {
@@ -212,7 +219,7 @@ export async function buildPack(userId, opts = {}) {
   // 旧 importer 不认识就忽略。草稿不导：它是每次从碎片现算的（碎片在 episodes.jsonl 里，带着 extra.life_event）。
   let periodCount = null;
   try {
-    const life = pcpProfileToGmpLife(profile);
+    const life = withoutClosedLife(pcpProfileToGmpLife(profile), profile?.semantic_memory?.life?.periods, closed, judge);
     if (life) {
       periodCount = life.periods.length;
       files.push(['life.json', JSON.stringify(life, null, 2), periodCount]);
@@ -227,7 +234,7 @@ export async function buildPack(userId, opts = {}) {
   try {
     const settings = Store().getSettings(userId) || {};
     if (settings?.privacy_settings?.allow_guess !== false) {
-      const items = readStoredGuesses(userId).map((g) => ({
+      const items = withoutClosedGuesses(readStoredGuesses(userId), closed).map((g) => ({
         target: g.target, status: g.status, method: g.method, updated_at: g.updated_at,
         options: g.options.map((o) => ({ display: o.display, p: o.p })),
         evidence: g.evidence.map((e) => ({ kind: e.kind, id: e.id })),
@@ -277,6 +284,7 @@ export async function buildPack(userId, opts = {}) {
 
   const omitted = {
     ...(excludedByOwner ? { episodes_excluded_by_owner: excludedByOwner } : {}),
+    ...(closed.eps.length ? { episodes_closed_to_outside_ai: closedCount(closed) } : {}),
     ...(droppedEpisodes.length ? { episodes_failed_validation: droppedEpisodes.length } : {}),
     ...(truncatedEpisodes ? { episodes_over_limit: true, episode_limit: EPISODE_LIMIT } : {}),
   };
@@ -394,11 +402,14 @@ export function packDateTag(now, tz) {
  *   · 段标记等空正文消息 —— 是排版不是内容；
  *   · 附件二进制 —— 只留 `{name, mime}` 名录，包不该变成网盘。
  *
+ * 只对外面的 AI 关上的那几条，出自的那几轮也不导（memory/closed-outside withoutClosedTurns）；少了几轮的那一段，标题也不带。
+ *
  * @param {number} [shardBytes] 分片阈值。**只有测试会传** —— 真跑一个 32 MB 的包
  *   来验分片要几秒钟和几十兆内存，而分片逻辑本身与阈值大小无关。
+ * @param {{ closed: object, judge: object }} outside closedFor 与 judgeClosed 的结果
  * @returns {Array<{ text: string, count: number }>} 分片后的 jsonl 文本
  */
-function buildConversationParts(userId, warnings, shardBytes = CONV_SHARD_BYTES) {
+function buildConversationParts(userId, warnings, shardBytes = CONV_SHARD_BYTES, { closed, judge }) {
   let convs = [];
   try {
     // 外部会话（别的 AI 写进来的对话）也是你的数据：一起导出
@@ -418,6 +429,8 @@ function buildConversationParts(userId, warnings, shardBytes = CONV_SHARD_BYTES)
     lines = []; bytes = 0; count = 0;
   };
 
+  const openTurns = openTurnsOf(userId, closed, judge);
+
   for (const conv of convs) {
     if (conv.memory_mode === 'temporary') continue;
     let messages = [];
@@ -429,7 +442,9 @@ function buildConversationParts(userId, warnings, shardBytes = CONV_SHARD_BYTES)
     }
     // 渲染器与「回顾这段对话」共用一个（conversations-source.service）：
     // 两处各写一遍的话，那几条「不导」的规则迟早只在一处成立。
-    const doc = conversationToDoc(conv, messages);
+    const shown = openTurns(conv.id, messages);
+    const titleOk = !closed.eps.length || (shown.length === messages.length && judge.nameOk(conv.title));
+    const doc = conversationToDoc(titleOk ? conv : { ...conv, title: null }, shown);
     if (!doc) continue;
     const line = JSON.stringify(doc);
     // 一条会话不拆开：分片是为了别让单个文件过大，不是为了均匀。
@@ -449,6 +464,7 @@ function buildConversationParts(userId, warnings, shardBytes = CONV_SHARD_BYTES)
 function renderStartHere(manifest, episodeCount, { counts = {}, omitted = {} } = {}) {
   const left = [];
   if (omitted.episodes_excluded_by_owner) left.push(`- ${omitted.episodes_excluded_by_owner} memories the owner marked "don't let AI bring this up". They stay in their Gedo account and are deliberately not in this pack.`);
+  if (omitted.episodes_closed_to_outside_ai != null) left.push(`- Memories the owner closed to AIs outside Gedo: ${omitted.episodes_closed_to_outside_ai}, not counting older or expired versions. The conversation turns they came from, and any part of the files here that may repeat them, are left out too.`);
   if (omitted.episodes_failed_validation) left.push(`- ${omitted.episodes_failed_validation} memories that did not fit the v0.2 schema. The exporter left them out instead of writing a broken pack.`);
   if (omitted.episodes_over_limit) left.push(`- Memories older than the newest ${omitted.episode_limit}. This pack is capped at that many.`);
   const countLine = Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(' · ');
@@ -551,7 +567,7 @@ ${left.length ? `\nNot in this pack, on purpose:\n\n${left.join('\n')}\n` : '\nN
 按 Agent Memory Repo 的格式排好（\`MEMORY.md\` 加链接文件）；请只放进私有仓库。
 这份包记录的是这个人说过什么，不是已核实的事实。manifest.json 的 extra.integrity 列了其余每个文件的 SHA-256、
 字节数与条数，用 \`shasum -a 256\` 对一下就知道导出之后有没有被改过、有没有缺；没放进包的（标了「不让 AI 碰」的、
-不合格式的、超出条数上限的）也写在那里和上面的「Not in this pack」里。
+${omitted.episodes_closed_to_outside_ai != null ? '只对外面的 AI 关上的、' : ''}不合格式的、超出条数上限的）也写在那里和上面的「Not in this pack」里。
 `;
 }
 

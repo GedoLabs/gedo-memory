@@ -96,7 +96,7 @@ export async function describeImage(buffer, { mime, userId, tier, billing, sourc
           { type: 'image_url', image_url: { url: `data:${ct};base64,${buffer.toString('base64')}` } },
         ],
       },
-    ]);
+    ], userId && billing ? { ledger: 'caller' } : undefined);   // 下面按资料自己记这一次（路由出口不重记）
     if (userId && billing) {
       recordExtractUsage(userId, OCR_BUDGET_CHUNKS, { billing, model: res?.provenance?.model || null, meter: meterOf(res), sourceId });
     }
@@ -145,7 +145,7 @@ export async function ocrImage(buffer, { mime, userId, tier, billing, sourceId =
           { type: 'image_url', image_url: { url: `data:${ct};base64,${buffer.toString('base64')}` } },
         ],
       },
-    ]);
+    ], userId && billing ? { ledger: 'caller' } : undefined);   // 下面按资料自己记这一次（路由出口不重记）
   } catch (e) {
     // 没配视觉车道 / 全路由失败：不是用户的错，也不该把整个来源判成解析失败之外的
     // 别的东西——统一成一个可 i18n 的码。

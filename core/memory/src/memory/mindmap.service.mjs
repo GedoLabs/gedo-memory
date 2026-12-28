@@ -23,7 +23,7 @@ import { randomId, nowIso } from '../lib/crypto.mjs';     // 工具函数：生�
 import { normalizeLang, outputLanguageDirective } from '../lib/language.mjs'; // i18n：prompt 英文基线 + 输出语言指令
 // 档案层取数（知识综述的唯一输入源；source-store/collection-store 均为叶级模块，无环）
 import { listCollections } from './collection-store.mjs';
-import { listSources, readChunks as readSourceChunks, isCodingSessionSource } from './source-store.mjs';
+import { closedToAi, listSources, readChunks as readSourceChunks } from './source-store.mjs';
 
 /** 历史记录最大保留条数 */
 const MAX_MINDMAP_HISTORY = 20;
@@ -111,8 +111,8 @@ export class MindmapService {
     this._assertDailyLimit(userId, todayCount);
 
     // 1. 档案层取数：全部来源 + 资料集名录（无文件直接 null，不调用 LLM）
-    // 导入的编程会话不进综述：只出记忆候选，原文不进（AI_CODING_SESSIONS_IMPORT_SPEC §7 第 2 条）
-    const sources = (listSources(userId) || []).filter((s) => !isCodingSessionSource(s));
+    // 不给模型看的一份都不进，标题也不进：标了敏感的、关掉了「发给模型」的、导入的编程会话
+    const sources = (listSources(userId) || []).filter((s) => !closedToAi(s));
     if (sources.length === 0) return null;
     const collections = listCollections(userId) || [];
     const colName = new Map(collections.map((c) => [c.id, c.name]));
@@ -187,6 +187,12 @@ export class MindmapService {
       }
     }
     return deleted;
+  }
+
+  /** 删一份历史综述（它升成的笔记到期真删时一起）。没有这一份不算错。 */
+  remove(userId, id) {
+    const file = path.join(this._mindmapDir(userId), `${path.basename(String(id))}.md`);
+    if (fs.existsSync(file)) fs.unlinkSync(file);
   }
 
   /**

@@ -42,7 +42,7 @@ import { parseDocx } from './doc/docx.mjs';
 import { parsePptx, parseXlsx } from './doc/ooxml.mjs';
 import { parseHtml, htmlToText } from './doc/html.mjs';
 import { parseMoveList } from './memories/move-list.mjs';
-import { parseImage, detectImageMime } from './doc/image.mjs';
+import { parseImage, detectImageMime, isUnreadableImage } from './doc/image.mjs';
 import { parseXTweets, looksLikeXTweetsJs, X_TWEETS_ENTRY } from './social/x-archive.mjs';
 import { isLinkedInArchive, linkedInEntries, parseLinkedInArchive } from './social/linkedin-archive.mjs';
 import {
@@ -532,6 +532,9 @@ export async function parseSourceInput(input) {
   }
   // 图片必须先于 utf8 兜底判：二进制 toString('utf8') 出来的乱码也能"当文档过"，
   // 那就成了给提取喂垃圾。魔数优先，扩展名/mime 兜底。
+  if (isUnreadableImage(buffer, { ext, mime })) {
+    throw err('读不了这种图片格式，请用 JPG、PNG、WebP 或 GIF', 'UNSUPPORTED_IMAGE');
+  }
   const imageMime = detectImageMime(buffer, { ext, mime });
   if (imageMime) {
     const text = await parseImage(buffer, { mime: imageMime, ocr });

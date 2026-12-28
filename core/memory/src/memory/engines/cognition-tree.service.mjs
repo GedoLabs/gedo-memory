@@ -72,7 +72,8 @@ function skillSourcesOf(profile) {
     for (const s of (sm.dimensions?.[dim]?.skills || [])) out.push({ label: s, dim });
   }
   for (const e of (ci.expertise?.skill_graph || [])) { out.push({ label: e?.from, dim: null }); out.push({ label: e?.to, dim: null }); }
-  return out.filter((x) => typeof x.label === 'string' && norm(x.label));
+  const no = new Set((sm.own_skills || []).filter((s) => !s.dimension).map((s) => norm(s.label)));   // 你说过不算的
+  return out.filter((x) => typeof x.label === 'string' && norm(x.label) && !no.has(norm(x.label)));
 }
 
 // 掌握度（设计文档 §4.2 第 4 步）：证据量与近因都走饱和曲线 1 − e^(−x/k)，不再是 min(1, x/6) 那种到 6 条就封顶的

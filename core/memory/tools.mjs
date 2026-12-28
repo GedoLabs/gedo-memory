@@ -48,6 +48,24 @@ export const TOOL_POLICY = Object.freeze({
 
 export const ARCHIVE_FLAG = 'FEATURE_ARCHIVE_TOOL';
 
+/**
+ * 工具表二段式第一批里属于记忆的 7 件，值是索引里那一句用途（三语）。
+ * 名单与用途逐字照旧 conversation.service 的 DEFERRED_TOOLS（第 3 步）；12 件分在 memory / records / tasks 三处，改要四处一起改。
+ * 只在主对话、且这一轮允许收起（chat 编排器按灰度 TOOL_DEFER_USERS 给的 ctx.mode.toolDefer）时带 `defer: true` + deferHint。
+ */
+export const DEFERRED_TOOLS = Object.freeze({
+  show_snapshot: Object.freeze({ zh: '出一张今天 / 本周 / 本月的状态快照卡', en: 'Show a status snapshot card for today, this week or this month', ja: '今日・今週・今月の状況スナップショットカードを出す' }),
+  suggest_procedure: Object.freeze({ zh: '把用户定下的做法（怎么做、写成什么格式）记下来', en: 'Save a way of doing something the user has settled on (steps or a format)', ja: 'ユーザーが決めたやり方（手順・形式）を記録する' }),
+  show_memory_list: Object.freeze({ zh: '把相关记忆列成一张卡给用户看', en: 'Show related memories to the user as a card', ja: '関連する記憶をカードにして見せる' }),
+  get_source_excerpt: Object.freeze({ zh: '按 source_id 展开某份资料的更多原文', en: 'Expand more of a source document by source_id', ja: 'source_id で資料の原文をさらに展開する' }),
+  forget_memory: Object.freeze({ zh: '按用户的要求忘掉某几条记忆', en: 'Forget specific memories when the user asks', ja: 'ユーザーに頼まれた記憶を忘れる' }),
+  suggest_preference: Object.freeze({ zh: '把用户明说过的一条长期生活偏好记下来', en: 'Save a long-term life preference the user stated', ja: 'ユーザーがはっきり言った長期的な好みを記録する' }),
+  personal_archive_search: Object.freeze({ zh: '在用户上传的资料原文里检索', en: "Search the original text of the user's uploaded documents", ja: 'ユーザーがアップロードした資料の原文を検索する' }),
+});
+
+/** 这一轮给不给名单上的工具打收起标：主对话（scope chat）且 chat 编排器说这一轮可以（ctx.mode.toolDefer，运行时契约 turn.mode）。 */
+const deferThisTurn = (ctx) => ctx?.mode?.toolDefer === true && (ctx?.scope || 'chat') === 'chat';
+
 /** 这一轮的记忆模式：hints.memory.memoryMode（chat 编排器给的）优先，其次 ctx.mode.memory（运行时以后把 turn.mode 带进 ctx 时），缺省 standard。 */
 export function memoryModeOf(ctx) {
   const m = ctx?.hints?.memory?.memoryMode ?? ctx?.mode?.memory;
@@ -96,9 +114,12 @@ export function createTools(host) {
     /** 运行时每轮调：→ 这一轮能用的记忆工具（旧 getAvailableTools 里的先后）。 */
     list(ctx = {}) {
       const scope = ctx?.scope || 'chat';
+      const defer = deferThisTurn(ctx);
       return tools
         .filter((t) => toolVisible(t.name, ctx, { archiveOn }))
-        .map((t) => (t.scope === 'all' ? t : { ...t, scope }));
+        .map((t) => (t.scope === 'all' ? t : { ...t, scope }))
+        // 工具表二段式：这一轮可以收起时名单上的带 defer + 一句用途（运行时契约 registries.mjs）；别的回合原样
+        .map((t) => (defer && DEFERRED_TOOLS[t.name] ? { ...t, defer: true, deferHint: DEFERRED_TOOLS[t.name] } : t));
     },
   };
   return [provider];

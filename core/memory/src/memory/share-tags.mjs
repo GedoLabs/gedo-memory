@@ -14,7 +14,7 @@
  *   · 每 15 分钟一轮（`memory-share-tag-sweep`）：接了 AI 的账号里没打过标的，按新到旧，一批 20 条，
  *     每轮有调用次数上限（`MEMORY_TAG_MAX_CALLS`，缺省 20），每个账号每轮最多 5 批——新写的很快被打上；
  *   · 存量回填跑一次（`scripts/backfill-share-tags.mjs`，Q19：便宜档、按账号分批、有预算）。
- * 没打过标的条目，读的那一侧照旧用关键词现判（lib/share-scope），不会因为还没轮到就多给出去。
+ * 没打过标的条目，读的那一侧用关键词现判（lib/share-scope）；说到身体又说不准的先按「拿不准」不给，轮到了再听标的。
  *
  * 打标的模型只看这一批记忆的正文（截到 400 字），零工具、只出枚举；它就是你的记忆，
  * 与抽取同一档（cheap → primary → gedo），不出 Gedo。
@@ -24,6 +24,8 @@ import { Store } from '../lib/store.mjs';
 import { SENSITIVE_CATEGORIES } from '../lib/share-scope.mjs';
 import { listEpisodes, setEpisodeShareTags } from './memory-file.service.mjs';
 import { tagProfile } from './profile-share-tags.mjs';
+import { isMemoryPaused } from './context-builder.mjs';
+import { aiSharingDeclined } from '../lib/ai-consent.mjs';
 import { unlockedUsers } from '../lib/vault-jobs.mjs';
 import { isSealedPlaceholder } from '../lib/vault-codec.mjs';
 
@@ -154,18 +156,19 @@ export async function tagUser(userId, { maxBatches = PER_USER_BATCHES, runTaskFn
 }
 
 /**
- * 一轮（定时任务与回填脚本共用）：接了 AI 的账号挨个来，总调用数到 `maxCalls` 就停。
+ * 一轮（定时任务与回填脚本共用）：接了 AI 的账号挨个来，总调用数到 `maxCalls` 就停。拒绝过把数据交给 AI 的、暂停了记忆的跳过。
+ * track：每个人的那一段记在他名下，注销时要等它。
  * @returns {Promise<{ users: number, calls: number, tagged: number, remaining: number }>}
  */
-export async function runTagSweep({ maxCalls = DEFAULT_MAX_CALLS, perUserBatches = PER_USER_BATCHES, userIds = null, runTaskFn } = {}) {
+export async function runTagSweep({ maxCalls = DEFAULT_MAX_CALLS, perUserBatches = PER_USER_BATCHES, userIds = null, runTaskFn, track = (_userId, work) => work } = {}) {
   const all = userIds || (store.listAllUsers?.() || []).map((u) => u?.id).filter(Boolean);
   // 每一刻钟一趟：vault 开着时只给**已经解锁着**的人打（不为全体反复要钥）；上锁的人读到的情节是占位，打出来的标签是错的
   const ids = (await unlockedUsers(all.map((id) => ({ id })), 'dream', { jobId: 'memory-share-tag-sweep', acquire: false })).map((u) => u.id);
   const total = { users: 0, calls: 0, tagged: 0, remaining: 0 };
   for (const userId of ids) {
     if (total.calls >= maxCalls) break;
-    if (!hasConnectedAi(userId)) continue;
-    const r = await tagUser(userId, { maxBatches: Math.min(perUserBatches, maxCalls - total.calls), runTaskFn });
+    if (!hasConnectedAi(userId) || aiSharingDeclined(userId) || isMemoryPaused(userId)) continue;
+    const r = await track(userId, tagUser(userId, { maxBatches: Math.min(perUserBatches, maxCalls - total.calls), runTaskFn }));
     if (r.calls) total.users += 1;
     total.calls += r.calls;
     total.tagged += r.tagged;

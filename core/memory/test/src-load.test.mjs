@@ -22,8 +22,8 @@ const specs = (f) => [...code(f).matchAll(/(?:from\s+|import\(\s*)['"]([^'"]+)['
 const run = (script) => spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: PKG, encoding: 'utf8', timeout: 120_000, env: { ...process.env } });
 
 describe('src loads in real Node', () => {
-  it.skipIf(!HAS_LEDGER)('每个引擎文件都有账（165 个；12-11 − cloud/engines/inbound-mail.mjs、cloud/routes/inbound-mail.mjs（搬去闭源的 core/cloud/memory）；12-06 + services/source-parsers/social/{chat-text-common,whatsapp,line}.mjs；11-29 + memory/rollups.mjs；11-15 + memory/entity-usage.mjs；11-25 + memory/engines/dimension-confirm.mjs；11-26 + memory/engines/life-conflicts.mjs；11-26 + memory/engines/reason-evidence.mjs、memory/reason-sweep.mjs、memory/annotation-backfill.mjs；11-27 + memory/ask-bank.mjs、memory/asks.service.mjs；11-27 + memory/guess-rules.mjs；11-27 + memory/guess-store.mjs、memory/guess-night.mjs；11-28 + memory/background.mjs；11-28 + memory/relative-time.mjs），每个适配器都在（62 个）', () => {
-    expect(Object.keys(ledger.files).length).toBe(165);
+  it.skipIf(!HAS_LEDGER)('每个引擎文件都有账（166 个；12-22 + memory/episode-page.mjs；12-11 − cloud/engines/inbound-mail.mjs、cloud/routes/inbound-mail.mjs（搬去闭源的 core/cloud/memory）；12-06 + services/source-parsers/social/{chat-text-common,whatsapp,line}.mjs；11-29 + memory/rollups.mjs；11-15 + memory/entity-usage.mjs；11-25 + memory/engines/dimension-confirm.mjs；11-26 + memory/engines/life-conflicts.mjs；11-26 + memory/engines/reason-evidence.mjs、memory/reason-sweep.mjs、memory/annotation-backfill.mjs；11-27 + memory/ask-bank.mjs、memory/asks.service.mjs；11-27 + memory/guess-rules.mjs；11-27 + memory/guess-store.mjs、memory/guess-night.mjs；11-28 + memory/background.mjs；11-28 + memory/relative-time.mjs），每个适配器都在（65 个）', () => {
+    expect(Object.keys(ledger.files).length).toBe(166);
     for (const f of Object.keys(adapters)) expect(fs.existsSync(path.join(SRC, f)), f).toBe(true);
   });
 

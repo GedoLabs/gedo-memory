@@ -177,3 +177,83 @@ if (loadedSession.blocked) {
     assert.ok(ok.body.token);
   });
 }
+
+// ── 12-13 违规注销的邮箱墓碑──
+import {
+  TOMBSTONE_BAN_REASONS, emailTombstoneKey, findBlockedByEmail, tombstoneActive, tombstoneAsBanned, tombstoneFromBan, tombstoneView,
+} from '../../identity/ban.mjs';
+import { resolveSocialLogin } from '../../identity/oauth.mjs';
+
+test('tombstoneFromBan：此刻因违规（安全滥用 / 垃圾 / 欺诈 / 有害内容）封着才留；other、没封、限期已过都不留', () => {
+  assert.deepEqual([...TOMBSTONE_BAN_REASONS], ['security_abuse', 'spam', 'fraud', 'harmful_content']);
+  assert.ok(TOMBSTONE_BAN_REASONS.every((r) => BAN_REASONS.includes(r)) && !TOMBSTONE_BAN_REASONS.includes('other'));
+  const banned = (reason, until = null) => ({ id: 'u', email: 'x@y.co', banned_at: iso(NOW - DAY), ban_until: until, ban_reason: reason });
+  for (const r of TOMBSTONE_BAN_REASONS) assert.deepEqual(tombstoneFromBan(banned(r), NOW), { reason: r, banned_at: iso(NOW - DAY), until: null }, r);
+  assert.deepEqual(tombstoneFromBan(banned('fraud', iso(NOW + 7 * DAY)), NOW).until, iso(NOW + 7 * DAY), '跟原封禁同时到期');
+  assert.equal(tombstoneFromBan(banned('other'), NOW), null);
+  assert.equal(tombstoneFromBan(banned('spam', iso(NOW - 1)), NOW), null, '限期已过＝已经不算被封');
+  assert.equal(tombstoneFromBan({ id: 'u', email: 'x@y.co' }, NOW), null);
+  assert.equal(tombstoneFromBan(null, NOW), null);
+});
+
+test('tombstoneActive / tombstoneAsBanned / tombstoneView：到期不算数；变成被封账号的形状走 bannedBody；运营看的没有哈希', () => {
+  const row = { id: 't1', key: 'k', reason: 'spam', banned_at: iso(NOW - DAY), until: iso(NOW + DAY), created_at: iso(NOW) };
+  assert.equal(tombstoneActive(row, NOW), true);
+  assert.equal(tombstoneActive({ ...row, until: null }, NOW), true);
+  assert.equal(tombstoneActive({ ...row, until: iso(NOW - 1) }, NOW), false);
+  assert.equal(tombstoneActive({ ...row, until: 'garbage' }, NOW), true, '写坏了按算数');
+  assert.equal(tombstoneActive(null, NOW), false);
+  const b = tombstoneAsBanned(row);
+  assert.equal(b.id, null);
+  assert.equal(isBanned(b, NOW), true);
+  assert.deepEqual(bannedBody(b), { error: 'account_banned', ban: { until: iso(NOW + DAY), reason: 'spam' } });
+  assert.deepEqual(tombstoneView(row), { reason: 'spam', banned_at: iso(NOW - DAY), until: iso(NOW + DAY), created_at: iso(NOW) });
+  assert.equal(tombstoneView(null), null);
+});
+
+test('emailTombstoneKey：规范化邮箱的带密钥哈希——变体同一个键、换密钥不同、库里看不出邮箱', () => {
+  const k = emailTombstoneKey('Foo.Bar+x@googlemail.com', 's1');
+  assert.match(k, /^[0-9a-f]{64}$/);
+  assert.equal(emailTombstoneKey('foobar@gmail.com', 's1'), k);
+  assert.notEqual(emailTombstoneKey('foobar@gmail.com', 's2'), k);
+  assert.notEqual(emailTombstoneKey('foobar2@gmail.com', 's1'), k);
+  assert.ok(!k.includes('foobar'));
+  for (const bad of ['', null, 'no-at', '@x.co']) assert.equal(emailTombstoneKey(bad, 's1'), null, String(bad));
+});
+
+test('findBlockedByEmail：先认被封的号，再认还算数的墓碑；store 没有 emailTombstoneFor 也不抛', () => {
+  const rows = [];
+  const store = { listAllUsers: () => [{ id: 'live', email: 'live@x.co', banned_at: iso(NOW - DAY), ban_until: null, ban_reason: 'other' }], emailTombstoneFor: (e) => rows.find((r) => r.email === e) || null };
+  assert.equal(findBlockedByEmail(store, 'live@x.co', NOW).id, 'live');
+  assert.equal(findBlockedByEmail(store, 'gone@x.co', NOW), null);
+  rows.push({ email: 'gone@x.co', reason: 'fraud', banned_at: iso(NOW - DAY), until: null });
+  const hit = findBlockedByEmail(store, 'gone@x.co', NOW);
+  assert.deepEqual([hit.id, hit.ban_reason, hit.tombstone], [null, 'fraud', true]);
+  rows[0].until = iso(NOW - 1);
+  assert.equal(findBlockedByEmail(store, 'gone@x.co', NOW), null, '到期的墓碑不挡');
+  assert.equal(findBlockedByEmail({ listAllUsers: () => [] }, 'gone@x.co', NOW), null);
+  assert.equal(findBlockedByEmail({}, 'gone@x.co', NOW), null);
+  // 墓碑只挡建号：这个邮箱眼下有一个（没封的）账号就不看墓碑
+  rows[0].until = null;
+  assert.equal(findBlockedByEmail(store, 'gone@x.co', NOW)?.tombstone, true);
+  const withAccount = { ...store, getUserByEmail: (e) => (e === 'gone@x.co' ? { id: 'back', email: e } : null) };
+  assert.equal(findBlockedByEmail(withAccount, 'Gone@x.co', NOW), null);
+});
+
+test('resolveSocialLogin：新号的邮箱有墓碑 → 403 account_banned，不建号、不烧邀请码', () => {
+  const users = []; const redeemed = [];
+  const store = {
+    getUserByProviderSubject: () => null,
+    getUserByEmail: () => null,
+    listAllUsers: () => users,
+    emailTombstoneFor: (e) => (canonicalEmail(e) === 'gone@gmail.com' ? { reason: 'spam', banned_at: iso(Date.now() - DAY), until: null } : null),
+    redeemInviteCode: (c) => { redeemed.push(c); return { ok: true }; },
+    createUser: (row) => { const u = { id: `u${users.length + 1}`, ...row }; users.push(u); return u; },
+    upsertAuthIdentity() {},
+  };
+  const out = resolveSocialLogin({ store, verified: { provider: 'google', subject: 'g1', email: 'g.o.n.e@gmail.com', email_verified: true }, inviteCode: 'X', requireInvite: true });
+  assert.deepEqual([out.error, out.status, out.banned?.ban_reason], ['account_banned', 403, 'spam']);
+  assert.deepEqual([users.length, redeemed.length], [0, 0]);
+  const ok = resolveSocialLogin({ store, verified: { provider: 'apple', subject: 'a1', email: 'fresh@gmail.com', email_verified: true }, requireInvite: false });
+  assert.equal(ok.isNew, true);
+});

@@ -36,6 +36,7 @@ import { readStoredGuesses, liveStoredGuesses, combineGuesses, storedGuessStamp,
 import { getSlotFillStatus } from './core-slots.mjs';
 import { birthFromLegacy, ASK_BANK, ASK_LEDGER_KEY, ASK_LIMITS, ASK_WHERE, CHAT_WHERES, GUESS_MIN_P, STOP_ASKING_RE, TALK_START_RE, TALK_END_RE, LOW_MOOD_RE, activeTalk, startTalk, bumpTalk, endTalk, talkAskedIds, answeredValue, parseTypedAnswer, notedSectionText, talkSectionText, talkEndSectionText, talkHoldSectionText, talkEmptySectionText, askSectionText, askStopSectionText, askV2On, askById, pickAsk, appendLedger, chatQuotaLeft, chatSkipReason, askedInReply, askedAboutName, askedWithin, ignoredStreakActive, markSeen, pendingChatAsk, repliedTo, prefillFor, prefillDenied, isAnswered, joinDisplay, renderAsk, langOfKey, readLedger, splitAskId, gapsFor, gapSpan, peopleFor, instanceFor, splitChapters, gapRefIn, lifeGapNext, KNOWN_PERCENT } from './ask-bank.mjs';
 import { getEntityFillGaps } from './entity-registry.mjs';
+import { hiddenPeople, withoutHiddenPeople } from './hidden-people.mjs';
 
 export const askV2Enabled = (env = process.env) => askV2On(env);
 
@@ -82,6 +83,8 @@ export const guessAllowed = (settings) => settings?.privacy_settings?.allow_gues
 /** 还没认的时期草稿（一串认那两题拿它出题、认的时候也按它）。读不了回空。 */
 const draftsOf = (userId) => { try { return (listPeriods(userId).periods || []).filter((p) => p && p.status === 'draft'); } catch { return []; } };
 const entitiesOf = (userId) => { try { return Store().listEntities(userId) || []; } catch { return []; } };
+/** 同上，加上没了卡、名字还留着的「对 AI 隐藏」的人。 */
+const cardsAndKept = (userId) => { try { return Store().listCardsAndKept(userId) || []; } catch { return []; } };
 /**
  * 按实例问的两题拿什么问（Q-P-03 / Q-P-04）：一生里空着的几段（时期连起来看，确认的和草稿都算）、还不知道从哪年认识的人。
  * 只在聊聊和熟悉度卡上算（别处不出这两题）。读不了回空。
@@ -759,7 +762,7 @@ function cardAnswered(userId, raw, conv, lang) {
   const item = askById(last.q);
   if (!item) return null;
   const L = langOfKey(normalizeLang(lang || settingsOf(userId).language));
-  const value = ['answered', 'confirmed'].includes(last.result) ? answeredValue(item, getProfile(userId), L, { id: last.q, ledger: raw, entities: item.instance ? entitiesOf(userId) : null }) : null;
+  const value = ['answered', 'confirmed'].includes(last.result) ? answeredValue(item, withoutHiddenPeople(getProfile(userId), hiddenPeople(cardsAndKept(userId))), L, { id: last.q, ledger: raw, entities: item.instance ? entitiesOf(userId) : null }) : null;
   return { result: last.result, label: item.label?.[L] ?? item.id, value };
 }
 

@@ -36,6 +36,7 @@ import { buildRawContext, rawContextEnabled, rawContextBudget, referencePastChat
 import { renderLookupIndex, LOOKUP_INDEX_MAX_TOKENS } from './lookup-index.mjs';
 import { matchProceduresSemantic, renderProcedureContext } from './procedures.mjs';
 import { relevanceConfig, relevanceCutoff, relevanceOn } from './relevance-cutoff.mjs';
+import { hiddenPeople, withoutHiddenPeople } from './hidden-people.mjs';
 
 /** 卡块最小可用篇幅：装不下这么多就整块不进（半截的数字比没有更糟）。 */
 const CARD_BLOCK_MIN_TOKENS = 40;
@@ -47,6 +48,12 @@ const store = Store();
 function safeListEntities(userId) {
   try { return store.listEntities(userId) || []; } catch { return []; }
 }
+/** 同上，加上没了卡、名字还留着的「对 AI 隐藏」的人。 */
+function cardsAndKept(userId) {
+  try { return store.listCardsAndKept(userId) || []; } catch { return []; }
+}
+/** 给模型的画像：重要的人、关系网络里不带标了「不让 AI 提起」的。 */
+const profileFor = (userId) => withoutHiddenPeople(getProfile(userId), hiddenPeople(cardsAndKept(userId)));
 
 /**
  * 在追的事：目标表里进行中的顶层目标，最近动过的在前。意图分类与按目标收窄的
@@ -612,7 +619,7 @@ export async function buildMemoryContext(userId, options = {}) {
   }
 
   // Step 1: Intent classification
-  const profile = getProfile(userId);
+  const profile = profileFor(userId);
   const working = includeWorking ? getWorkingMemory(userId) : null;
 
   const trackedGoals = trackedGoalsOf(userId);
@@ -1067,7 +1074,7 @@ export async function buildMemoryContext(userId, options = {}) {
  * Build a minimal context with only L1 + L3 summary (for lightweight LLM calls).
  */
 export function buildProfileContext(userId) {
-  const profile = getProfile(userId);
+  const profile = profileFor(userId);
   const l1 = renderCoreIdentity(profile.core_identity || {}, renderLifeNowLine(profile));
   const l3 = renderSemanticMemory(profile.semantic_memory);
   const text = [l1, l3].filter(Boolean).join('\n\n');

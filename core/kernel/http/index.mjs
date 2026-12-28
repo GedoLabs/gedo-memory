@@ -10,7 +10,8 @@ export { ENABLE_LLM, ROLE, RUNS_API, RUNS_JOBS, writerGateDecision } from './con
 // public.json 记的是「实测今天被拿走的符号」，这一条是搬入时新开的口径（scaffold --kernel 重算时收进去）。
 export { RAW_PAGE_CSP } from './csp.mjs';
 export { createEmailCodeResponders } from './email-code-responses.mjs';
-export { a2aPushRateAllow, emailCodeRateAllow, oauthRateAllow, oauthRegisterRateAllow, personaRateAllow, ttsAllow, voiceTranscribeAllow, watchCodeRateAllow, watchPollRateAllow, widgetTokenRateAllow } from './rate-limit.mjs';
+// memoryWriteAllow（12-22）：手动写入记忆的按人限速，记忆引擎的两条写入路由用；同样是搬入后新开的口径。
+export { a2aPushRateAllow, emailCodeRateAllow, memoryWriteAllow, oauthRateAllow, oauthRegisterRateAllow, personaRateAllow, ttsAllow, voiceTranscribeAllow, watchCodeRateAllow, watchPollRateAllow, widgetTokenRateAllow } from './rate-limit.mjs';
 export { clientIp, clientKind } from './request.mjs';
 export { corsHeaders, sendInternalError, sendJson, sendText, sendVaultLocked } from './respond.mjs';
 export { createRouteContext } from './route-context.mjs';
@@ -19,4 +20,6 @@ export { PAGE_WRAP_MAX_BYTES, createServeUpload, createUploadRoutes, registerPag
 export { createRouter } from './router.mjs';
 export { activeSseConns, beginSSE, sendSSE } from './sse.mjs';
 export { supportCreateAllow, supportVerifyAllow, unverifiedCapReached } from './support-guard.mjs';
+// 12-24：写请求成了以后在总线上说一声（分发器用；「等你确认」听）
+export { announceWrite } from './user-wrote.mjs';
 export { UPLOADS_DIR, ensureUploadsDir, isActiveUpload, isHtmlUpload, redirectsToObjectStore, sniffImageExt, uploadMimeOf, uploadResponseHeaders } from './uploads.mjs';

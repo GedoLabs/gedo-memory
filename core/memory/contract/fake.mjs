@@ -20,13 +20,20 @@ import { assertPorts } from '../host/ports.mjs';
 import { assertEventPayload } from './events.mjs';
 import { OPERATIONS, ADDED_OPERATIONS, ERRORS, MemoryError } from './index.mjs';
 import * as Share from '../src/lib/share-scope.mjs';
+import { accountTimezone } from '../src/lib/timezone.mjs';
 import { shapeDecisions, pausedDecisions } from '../ops/world-reads.mjs';
 import { shapeEvents, pausedEvents, shapeConflicts, pausedConflicts, shapeEntities, shapeDimensions, shapeIdentityModel, shapeBasics, shapeReasons, pausedReasons, defaultShare, confirmDimensionLevel } from '../ops/world-reads.mjs';
 import { worldClassesOf } from '../ops/world-classes.mjs';
+import { sameDayOf } from '../ops/same-day.mjs';
+import { createPointed } from '../ops/pointed.mjs';
 import { decisionFromProposal, decisionCandidate, sameDecision, correctionYear, correctionChange, correctionKey, correctionCandidate, correctionExcerpt, episodePlace } from '../ops/proposals.mjs';
 import { basicsCandidate, periodCandidate, samePeriod, PROPOSAL_PERIOD_KINDS, entityCandidate, valueKey, receiptOf, PROPOSAL_ENTITY_TYPES } from '../ops/proposals.mjs';
-import { pickAsk, askV2On, langOfKey, birthFromLegacy } from '../src/memory/ask-bank.mjs';
+import { pickAsk, askV2On, langOfKey, birthFromLegacy, quietReason } from '../src/memory/ask-bank.mjs';
 import { inferRelativeTimes, basisLines } from '../src/memory/relative-time.mjs';
+import * as Waiting from '../ops/waiting.mjs';
+import { episodeTouched, withoutFact } from '../ops/take-back.mjs';
+import { isClosedOutside, closedOf, judgeOf, withoutClosedForVisitors } from '../src/memory/closed-outside.mjs';
+import { classifyDimensions } from '../src/memory/dimension-classifier.mjs';
 
 const now = () => new Date().toISOString();
 let seq = 0;
@@ -60,7 +67,7 @@ export class FakeMemoryStore extends MemoryStore {
   constructor() { super(); this.users = new Map(); }
   get kind() { return 'fake'; }
   #u(userId) {
-    if (!this.users.has(userId)) this.users.set(userId, { profile: defaultProfile(), working: {}, episodes: [], lifePreferences: [], embeddings: new Map() });
+    if (!this.users.has(userId)) this.users.set(userId, { profile: defaultProfile(), working: {}, episodes: [], lifePreferences: [], embeddings: new Map(), forgotten: [] });
     return this.users.get(userId);
   }
   getProfile(userId) { return this.#u(userId).profile; }
@@ -79,19 +86,24 @@ export class FakeMemoryStore extends MemoryStore {
   addEpisode(userId, data) {
     const ep = { id: data?.id ?? newId('ep'), user_id: userId, type: data?.type ?? 'note', content_raw: String(data?.content_raw ?? ''), tags: [...(data?.tags ?? [])],
       dimensions: [...(data?.dimensions ?? [])], entity_ids: [...(data?.entity_ids ?? [])], source_id: data?.source_id ?? null, origin: data?.origin ?? null,
-      status: data?.status ?? 'active', tier: data?.tier ?? 'active', ai_excluded: data?.ai_excluded === true, superseded_by: null, created_at: data?.created_at ?? now(),
+      status: data?.status ?? 'active', tier: data?.tier ?? 'active', ai_excluded: data?.ai_excluded === true, ...(data?.outside_ai_excluded === true ? { outside_ai_excluded: true } : {}), superseded_by: null, created_at: data?.created_at ?? now(),
       // 给世界的读口要的几样（真引擎的情节上本来就有）：不给就不落键
       ...(data?.life_event ? { life_event: data.life_event } : {}), ...(data?.event_time ? { event_time: data.event_time } : {}), ...(data?.authority ? { authority: data.authority } : {}),
+      // 性质（计划 / 事件 / 状态 / 观点）：「等你确认」认日子过了的计划要它
+      ...(data?.nature ? { nature: data.nature } : {}),
       // 主语（G9）：真引擎经 annotations 落 subject（名字、卡、你在不在场）
       ...(data?.subject?.name ? { subject: { name: String(data.subject.name), entity_id: data.subject.entity_id ?? null, ...(['present', 'hearsay', 'unsure'].includes(data.subject.role) ? { role: data.subject.role } : {}) } } : {}),
+      // 地点标注（12-22）：真引擎经 annotations 落 place；by: 'you' 是你改过或收下的更正
+      ...(data?.place?.name ? { place: { name: String(data.place.name), city: data.place.city ?? null, country: data.place.country ?? null, entity_id: data.place.entity_id ?? null, ...(data.place.by === 'you' ? { by: 'you' } : {}) } } : {}),
       // 收法（G11）：真引擎经 annotations 落 confirmed_via（single | batch）
       ...(data?.confirmed_via ? { confirmed_via: data.confirmed_via } : {}) };
     this.#u(userId).episodes.push(ep);
     return ep;
   }
   // 旧树：新的在前；缺省不含 AI 不可见与被取代的
-  listEpisodes(userId, { type, limit = 100, includeExcluded = false, includeSuperseded = false } = {}) {
+  listEpisodes(userId, { type, limit = 100, includeExcluded = false, includeSuperseded = false, lifeOnly = false } = {}) {
     let list = [...this.#u(userId).episodes].reverse();
+    if (lifeOnly) list = list.filter((e) => e.life_event || e.nature === 'plan');
     if (!includeExcluded) list = list.filter((e) => !e.ai_excluded);
     if (!includeSuperseded) list = list.filter((e) => !e.superseded_by);
     if (type) list = list.filter((e) => e.type === type);
@@ -103,6 +115,14 @@ export class FakeMemoryStore extends MemoryStore {
   deleteEpisode(userId, episodeId) { const u = this.#u(userId); const i = u.episodes.findIndex((e) => e.id === episodeId); if (i < 0) return false; u.episodes.splice(i, 1); u.embeddings.delete(episodeId); return true; }
   removeEpisode(userId, episodeId) { return this.deleteEpisode(userId, episodeId); }
   existingEpisodeIds(userId, ids) { const have = new Set(this.#u(userId).episodes.map((e) => e.id)); return new Set((ids ?? []).filter((x) => have.has(x))); }
+  currentEpisodes(userId, ids) {
+    const byId = new Map(this.#u(userId).episodes.map((e) => [e.id, e]));
+    const latest = (id) => { let ep = byId.get(id); for (let i = 0; i < 32 && ep?.superseded_by; i += 1) ep = byId.get(ep.superseded_by); return ep?.superseded_by ? undefined : ep; };
+    return new Map([...(ids ?? [])].map((id) => [id, latest(id)]).filter(([, ep]) => ep));
+  }
+  /** 说了「忘掉」的记一笔（真实现记在 raw-hidden 的账本里），过了撤销时限才算数。 */
+  noteForgotten(userId, ids, until) { this.#u(userId).forgotten.push({ ids, until }); }
+  forgottenCopies(userId, at = Date.now()) { return new Set(this.#u(userId).forgotten.filter((f) => Date.parse(f.until) <= at).flatMap((f) => f.ids)); }
   saveEpisodeEmbedding(userId, episodeId, vector) { this.#u(userId).embeddings.set(episodeId, vector); }
   listEmbeddedEpisodeIds(userId) { return new Set(this.#u(userId).embeddings.keys()); }
   wipeUserMemory(userId) { this.users.delete(userId); return true; }
@@ -147,9 +167,11 @@ export function createFake(host = {}) {
   const sourceFiles = new Map(); // `${userId}/${sourceId}/raw|text` -> Buffer | string（旧树来源目录里的原件与正文）
   const captures = new Map(); // userId -> capture[]（旧 pendingCaptures 的子集字段）
   const entities = new Map(); // userId -> entity[]（旧 entities 的子集字段）
+  const written = new Map(); // itemId -> { item, episodeId }（capture.write 写下时的样子，capture.takeBack 拿它比）
   const capsOf = (userId) => { if (!captures.has(userId)) captures.set(userId, []); return captures.get(userId); };
   const entsOf = (userId) => { if (!entities.has(userId)) entities.set(userId, []); return entities.get(userId); };
   const dedupText = (s) => norm(s).replace(/[\s\p{P}]+/gu, '');
+  const notes = new Map(); // `${userId}/${noteId}` -> 笔记（只有种子入口写）
   const srcOf = (userId) => { if (!sources.has(userId)) sources.set(userId, new Map()); return sources.get(userId); };
   const settings = (userId) => ports.identity?.settings?.(userId) ?? {};
   const settingsRow = (userId) => ports.identity?.settingsRow?.(userId) ?? null;
@@ -190,7 +212,7 @@ export function createFake(host = {}) {
   // 旧树 mcp/memory-reads.mjs：暂停时三种读都回信封 + notice
   const paused = (schema) => ({ schema, count: 0, items: [], notice: 'memory_paused_by_owner' });
   const shape = (ep) => ({ id: ep.id, type: ep.type, content: ep.content_raw, created_at: ep.created_at, dimensions: ep.dimensions });
-  const visible = (ep) => !ep.ai_excluded && ep.status !== 'provisional' && ep.tier !== 'cold';
+  const visible = (ep) => !ep.ai_excluded && !isClosedOutside(ep) && ep.status !== 'provisional' && ep.tier !== 'cold';
 
   const impl = {
     getMemoryStore: () => mem,
@@ -206,6 +228,7 @@ export function createFake(host = {}) {
       }
       const episode = mem.addEpisode(userId, { type, content_raw: item.content_raw, tags, dimensions, entity_ids: entityIds, source_id: sourceId, origin: writeOrigin, status, tier, created_at: item.created_at });
       emit('memory.episode_written', { user_id: userId, episode_id: episode.id, type, origin: writeOrigin, tier: episode.tier });
+      written.set(item.id, { item, episodeId: episode.id });
       return { item, episode };
     },
     searchOwnEpisodes,
@@ -225,6 +248,7 @@ export function createFake(host = {}) {
       if (!targets.length) return none;
       for (const ep of targets) mem.setEpisodeFlag(userId, ep.id, { ai_excluded: true });
       const undoUntil = new Date(Date.now() + FORGET_UNDO_MS).toISOString();
+      if (mode !== 'suppress') mem.noteForgotten(userId, targets.map((e) => e.id), undoUntil);
       const capture = { id: newId('cap'), user_id: userId, kind: FORGET_KIND, status: 'confirmed', created_at: now(),
         payload: { episode_ids: targets.map((e) => e.id), record_ids: [...recordIds], request_text: requestText, mode, undo_until: undoUntil, finalized: false } };
       emit('memory.forgotten', { user_id: userId, capture_id: capture.id, episode_ids: capture.payload.episode_ids, record_ids: capture.payload.record_ids, mode, undo_until: undoUntil });
@@ -292,7 +316,11 @@ export function createFake(host = {}) {
       return { schema, count: items.length, items };
     },
     readProfile(userId) { const p = mem.getProfile(userId) ?? {}; return { schema: 'gmp/v0.2#identity+semantic', identity: { ...(p.identity ?? {}) }, semantic: { ...(p.semantic ?? {}) } }; },
-    countShared(userId) { let v = 0, w = 0; for (const e of mem.listEpisodes(userId, { limit: Infinity, includeExcluded: true })) (visible(e) ? v++ : w++); return { visible: v, withheld: w }; },
+    countShared(userId) {
+      const n = { visible: 0, withheld: 0, closed: 0 };
+      for (const e of mem.listEpisodes(userId, { limit: Infinity, includeExcluded: true })) n[!e.ai_excluded && isClosedOutside(e) ? 'closed' : visible(e) ? 'visible' : 'withheld'] += 1;
+      return n;
+    },
     visibleEpisodeIds(userId, ids) { const out = new Set(); if (isMemoryPaused(userId)) return out; const want = new Set(ids ?? []); for (const e of mem.listEpisodes(userId, { limit: Infinity })) if (want.has(e.id) && visible(e)) out.add(e.id); return out; },
     listGoalsShared(userId, { status } = {}) {
       let goals = (ports.context?.goals?.(userId) ?? []).filter((g) => g.ai_excluded !== true);
@@ -378,18 +406,60 @@ export function createFake(host = {}) {
     if (Share.isWorldShare(share) && (ep.tags ?? []).some((t) => FAKE_CONSTS.FICTIONAL_TAGS.includes(t))) return false;
     const text = String(ep.content_raw || '');
     return Share.verdictOf(share, {
-      context: Share.contextOf({ text, dims: ep.dimensions }), sensitive: Share.sensitiveOfText(text), dims: ep.dimensions ?? [],
+      context: Share.contextOf({ text, dims: ep.dimensions }), dims: ep.dimensions ?? [],
+      sensitive: Share.sensitiveOfOwn(text, { untagged: !Share.isWorldShare(share) && !Array.isArray(ep.sensitive) }),
       excludedPerson: Share.mentionsExcluded(excluded, { ids: ep.entity_ids ?? [], text }), confirmed: Share.isConfirmedAuthority(ep.authority),
     }) !== 'hide';
+  };
+  // ── 「等你确认」（12-24）：快照按真引擎 buildInboxSnapshot 的字段拼一份小的，归类、写字、收和撤的规矩是同一份（../ops/waiting.mjs）──
+  const candidateOf = (c) => {
+    const p = c.payload ?? {};
+    return { id: c.id, kind: c.kind, type: p.type ?? null, content: p.content || '', title: p.title || null, due_date: p.due_date || null, entity_id: p.entity_id || null, entity_name: p.entity_name || p.name || null,
+      fact_key: p.k || null, fact_value: p.v || null, pref_quote: p.quote || null, source: c.source ?? null, category: p.category || null, person_name: p.person?.name || null, platform: p.platform || null,
+      evidence: Array.isArray(c.evidence) ? c.evidence : [],
+      ...(['organize_merge', 'organize_archive'].includes(c.kind) ? { organize: { keep: p.keep, drop: p.drop, drops: p.drops, episode: p.episode } } : {}) };
+  };
+  const inboxOf = (userId) => {
+    const DAY = 86_400_000; const since = new Date(Date.now() - 7 * DAY).toISOString();
+    const rows = capsOf(userId).filter((c) => c.status === 'pending' || (c.status === 'provisional' && c.inbox !== false));
+    const nameOf = (id) => srcOf(userId).get(id)?.title ?? null;
+    const items = rows.map((c) => ({ id: c.id, origin: Waiting.originOfCapture(c), kind: c.kind, source_id: c.source_id ?? null, importance: c.importance ?? 'normal', created_at: c.created_at,
+      expires_at: new Date(Date.parse(c.created_at) + (c.source_id ? 90 : 14) * DAY).toISOString(), candidate: candidateOf(c),
+      ...(c.gate?.source ? { agent: { type: c.gate.source.type || null, label: c.gate.source.label || null, host: c.gate.source.host || null } } : {}), ...(c.gate?.risk ? { gate_risk: c.gate.risk } : {}) }))
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    const saved = new Map();
+    for (const c of capsOf(userId)) if (c.status === 'saved' && c.source_id && String(c.decided_at || '') >= since) saved.set(c.source_id, [...(saved.get(c.source_id) ?? []), c]);
+    return {
+      items, counts: { by_source: [...new Set(rows.map((c) => c.source_id).filter(Boolean))].map((id) => ({ source_id: id, name: nameOf(id) })) },
+      auto_saved: [...saved].map(([id, list]) => ({ source_id: id, name: nameOf(id), count: list.length, latest_decided_at: list.map((c) => c.decided_at).sort().at(-1) })),
+      auto_saved_review: [], auto_merged: [], nameOf, since,
+    };
+  };
+  const waitingLang = (userId, lang) => (lang ? langOfKey(lang) : impl.langOf(userId));
+  const inboxView = (userId, snapshot, lang) => Waiting.shapeInbox(snapshot, { lang, captureOf: (id) => findCap(userId, id), cardOf: (name) => added['entities.matchByName'](userId, name)?.id ?? null });
+  // 假的裁决与撤销：只改候选的状态和正文，不落成记忆（真引擎走 inbox.service）。asked 是改过字的那几条收下之前的正文，撤的时候退回去
+  const asked = new Map();
+  const decideCaps = (userId, decisions, { batchId } = {}) => {
+    const out = { confirmed: [], rejected: [], failed: [] };
+    for (const d of decisions) {
+      const c = findCap(userId, d.id);
+      if (!c || !['pending', 'provisional'].includes(c.status)) { out.failed.push({ id: d.id, error: c ? 'already_decided' : 'not_found' }); continue; }
+      const ok = d.decision === 'approve';
+      if (ok && d.edits) asked.set(c.id, c.payload);
+      Object.assign(c, { status: ok ? 'confirmed' : 'rejected', decided_at: now(), ...(ok && d.edits ? { payload: { ...c.payload, ...d.edits } } : {}), ...(batchId ? { decided_batch: batchId } : {}) });
+      out[ok ? 'confirmed' : 'rejected'].push(c.id);
+    }
+    return out;
   };
   const added = {
     // 纯函数（G15 跟进）：真假同一份
     'share.worldClassesOfText': (text) => worldClassesOf({ text: String(text ?? '') }),
+    'share.forOwner': (row, cards, field) => Share.shareForOwner(row, cards, field),
     'reads.events'(userId, { share, lifeOnly = false, limit, cursor = null, since = null } = {}) {
       needUser('reads.events', userId);
       if (isMemoryPaused(userId)) return pausedEvents();
       const sh = share ?? defaultShare();
-      const excluded = Share.excludedPeopleOf(sh, entsOf(userId).filter((e) => (e.entity_type ?? e.type) === 'person'));
+      const excluded = Share.excludedPeopleOf(sh, entsOf(userId));
       const episodes = mem.listEpisodes(userId, { limit: Infinity });
       const visibleIds = new Set(episodes.filter((ep) => sharedVisible(ep, sh, excluded)).map((ep) => ep.id));
       const inferred = inferredTimesOf(userId, { withAnchor: true });
@@ -401,7 +471,7 @@ export function createFake(host = {}) {
       needUser('reads.reasons', userId);
       if (isMemoryPaused(userId)) return pausedReasons();
       const sh = share ?? defaultShare();
-      const excluded = Share.excludedPeopleOf(sh, entsOf(userId).filter((e) => (e.entity_type ?? e.type) === 'person'));
+      const excluded = Share.excludedPeopleOf(sh, entsOf(userId));
       const episodes = mem.listEpisodes(userId, { limit: Infinity });
       const visibleIds = new Set(episodes.filter((ep) => sharedVisible(ep, sh, excluded)).map((ep) => ep.id));
       const open = { ...sh, sensitive: 'full' };
@@ -412,7 +482,7 @@ export function createFake(host = {}) {
       needUser('reads.conflicts', userId);
       if (isMemoryPaused(userId)) return pausedConflicts();
       const sh = share ?? defaultShare();
-      const excluded = Share.excludedPeopleOf(sh, entsOf(userId).filter((e) => (e.entity_type ?? e.type) === 'person'));
+      const excluded = Share.excludedPeopleOf(sh, entsOf(userId));
       const episodes = mem.listEpisodes(userId, { limit: Infinity }).filter((ep) => ep?.life_event?.kind);
       const visibleIds = new Set(episodes.filter((ep) => sharedVisible(ep, sh, excluded)).map((ep) => ep.id));
       return shapeConflicts({ episodes, visibleIds, entities: entsOf(userId), share: sh, dismissed: mem.getProfile(userId)?.semantic_memory?.life?.dismissed_conflicts ?? [] });
@@ -430,6 +500,11 @@ export function createFake(host = {}) {
       return { dimension, level: v.level, confirmed: Boolean(v.owner_confirmed), confirmed_at: v.owner_confirmed?.at ?? null };
     },
     'reads.dimensions'(userId, { share, sensitiveDims = [] } = {}) { needUser('reads.dimensions', userId); return shapeDimensions({ assessment: dimAssessments.get(userId) ?? null, share: share ?? defaultShare(), sensitiveDims }); },
+    'reads.visitorProfile'(userId) {
+      needUser('reads.visitorProfile', userId);
+      const closed = closedOf(mem.listEpisodes(userId, { limit: Infinity, includeExcluded: true, includeSuperseded: true }));
+      return withoutClosedForVisitors(mem.getProfile(userId), closed, judgeOf(closed, { classify: classifyDimensions, open: () => mem.listEpisodes(userId, { limit: Infinity }).filter(visible) }));
+    },
     'reads.identityModel'(userId) { needUser('reads.identityModel', userId); return shapeIdentityModel({ identity: identities.get(userId) ?? null }); },
     'reads.basics'(userId, { share } = {}) {
       needUser('reads.basics', userId);
@@ -486,6 +561,58 @@ export function createFake(host = {}) {
       needUser('asks.openGuessCount', userId);
       return 0;
     },
+    'asks.quietReason': (text) => quietReason(text),
+    // 「等你确认」：假实现不推测（同 asks.openGuessCount），也没有画像变更、复盘和夜里合掉的
+    'waiting.list'(userId, { lang = null, now: at = null } = {}) {
+      needUser('waiting.list', userId);
+      const L = waitingLang(userId, lang);
+      const when = at ? new Date(at) : new Date();
+      const snapshot = inboxOf(userId);
+      const { batches, ...inbox } = inboxView(userId, snapshot, L);
+      const tz = settings(userId)?.timezone || 'UTC';
+      const checks = Waiting.shapeChecks(mem.listEpisodes(userId, { limit: Infinity, includeSuperseded: true, lifeOnly: true }), {
+        dismissed: mem.getProfile(userId)?.semantic_memory?.life?.dismissed_conflicts ?? [],
+        today: new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(when), at: when.toISOString(),
+      });
+      return { ...inbox, batches: batches.map(Waiting.batchSummary), ...checks, guesses: [], kept: Waiting.shapeKept(snapshot, Waiting.acceptedBatches(capsOf(userId), { since: snapshot.since, nameOf: snapshot.nameOf })) };
+    },
+    'waiting.batch'(userId, key, { lang = null } = {}) {
+      needUser('waiting.batch', userId);
+      const b = inboxView(userId, inboxOf(userId), waitingLang(userId, lang)).batches.find((x) => x.head.key === key);
+      return b ? Waiting.batchDetail(b) : null;
+    },
+    async 'waiting.decide'(userId, { batch, accept = [], drop = [], edits = {}, batch_id = null } = {}) {
+      needUser('waiting.decide', userId);
+      const items = inboxOf(userId).items.filter((it) => Waiting.batchKeyOf(it) === batch);
+      if (!items.length) return null;
+      return Waiting.decideInBatch({
+        items, accept, drop, edits, batchId: Waiting.BATCH_ID.test(String(batch_id || '')) ? batch_id : Waiting.newBatchId(), canUndo: Waiting.batchUndoable(items[0].origin),
+        known: (id) => !!findCap(userId, id), run: async (decisions, opts) => decideCaps(userId, decisions, opts),
+      });
+    },
+    async 'waiting.undo'(userId, { kind, key, ids, max } = {}) {
+      needUser('waiting.undo', userId);
+      const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
+      const late = (c) => Date.parse(c.created_at) + (c.source_id ? 90 : 14) * 86_400_000 <= Date.now();
+      const back = (list) => {
+        const kept = list.filter((c) => !late(c)).map((c) => c.id);
+        for (const c of list) Object.assign(c, late(c) ? { ...(c.status === 'confirmed' ? { status: 'undone', decided_at: now() } : {}) } : { status: 'pending', decided_at: null, payload: asked.get(c.id) ?? c.payload }, { decided_batch: null });
+        return { undone: list.map((c) => c.id), restored: kept, failed: [] };
+      };
+      const putBack = (rows) => Waiting.undoEach(rows, async (some) => back(some.map((id) => findCap(userId, id))), { max });
+      if (Array.isArray(ids)) return putBack(ids.map((id) => findCap(userId, id)).filter(Boolean));
+      if (key && Waiting.PUT_BACK.includes(kind)) return putBack(Waiting.ofBatch(capsOf(userId), { kind, key, since }));
+      if (!key || !Object.hasOwn(Waiting.UNDO_BY, String(kind))) throw new MemoryError(ERRORS.INVALID, 'waiting.undo: ids, or kind and key, are required');
+      return Waiting.undoAll(async (limit) => {
+        const list = capsOf(userId).filter((c) => c.status === 'saved' && (kind === 'auto_saved' ? c.source_id === key && String(c.decided_at || '') >= since : c.turn_id === key)).slice(0, limit);
+        for (const c of list) Object.assign(c, { status: 'undone', decided_at: now() });
+        return { undone: list.map((c) => c.id), failed: [] };
+      }, { max });
+    },
+    'waiting.handled'(userId, { lang = null, limit = 50 } = {}) {
+      needUser('waiting.handled', userId);
+      return Waiting.shapeHandled(capsOf(userId), { since: new Date(Date.now() - 7 * 86_400_000).toISOString(), candidateOf, nameOf: (id) => srcOf(userId).get(id)?.title ?? null, lang: waitingLang(userId, lang), limit });
+    },
     'time.inferredTimes'(userId, { lang = null } = {}) {
       needUser('time.inferredTimes', userId);
       return inferredTimesOf(userId, { lang });
@@ -524,12 +651,26 @@ export function createFake(host = {}) {
       const { id } = added['inbox.propose'](userId, decisionCandidate({ decision, origin, ref, lang: 'zh' }));
       return { status: 'pending', receipt_id: id };
     },
+    'decisions.add'(userId, { from_finding = null, ...input } = {}) {
+      needUser('decisions.add', userId);
+      const chosen = String(input.chosen ?? '').trim();
+      if (!chosen) throw new MemoryError(ERRORS.INVALID, 'decisions.add: chosen_required');
+      return structuredClone(addDecisionRow(userId, { ...input, chosen, source: 'user', ...(from_finding ? { from_finding } : {}) }));
+    },
+    'decisions.get'(userId, id) { return structuredClone(mem.getProfile(userId).semantic_memory.life?.decisions?.find((d) => d.id === id) ?? null); },
+    'decisions.remove'(userId, id) {
+      const life = mem.getProfile(userId)?.semantic_memory?.life;
+      const i = (life?.decisions ?? []).findIndex((d) => d.id === id);
+      if (i < 0) return false;
+      life.decisions.splice(i, 1);
+      return true;
+    },
     'reads.decisions'(userId, { share } = {}) {
       needUser('reads.decisions', userId);
       if (isMemoryPaused(userId)) return pausedDecisions();
       const sh = share ?? defaultShare();
       const decisions = mem.getProfile(userId)?.semantic_memory?.life?.decisions ?? [];
-      const excluded = Share.excludedPeopleOf(sh, entsOf(userId).filter((e) => (e.entity_type ?? e.type) === 'person'));
+      const excluded = Share.excludedPeopleOf(sh, entsOf(userId));
       const visibleIds = new Set(mem.listEpisodes(userId, { limit: Infinity }).filter((ep) => sharedVisible(ep, sh, excluded)).map((ep) => ep.id));
       const periodIds = new Set((mem.getProfile(userId)?.semantic_memory?.life?.periods ?? []).map((x) => x.id));
       return shapeDecisions({ decisions, entities: entsOf(userId), share: sh, visibleIds, periodIds });
@@ -573,6 +714,7 @@ export function createFake(host = {}) {
       Object.assign(c, { status: 'rejected', rejected_reason: String(reason || 'withdrawn_by_sender'), decided_at: at || now() });
       return true;
     },
+    async 'inbox.decide'(userId, decisions = []) { needUser('inbox.decide', userId); return decideCaps(userId, decisions); },
     // ── 人物卡 ──
     'entities.matchByName'(userId, name, { type = null } = {}) {
       const t = norm(name); if (!t) return null;
@@ -595,6 +737,7 @@ export function createFake(host = {}) {
       if (!val) { if (i >= 0) e.facts.splice(i, 1); } else if (i >= 0) e.facts[i] = { k: key, v: val }; else e.facts.push({ k: key, v: val });
       return { entity: e, prev };
     },
+    // kept 认了但没有那几位：替身不留名字
     'entities.list': (userId, { type = null } = {}) => entsOf(userId).filter((e) => !type || (e.entity_type ?? e.type) === type),
     'entities.seedFromPcp'(userId, entries = []) {
       if (!Array.isArray(entries) || !entries.length) return 0;
@@ -636,6 +779,22 @@ export function createFake(host = {}) {
       if (e.facts.length < 30) e.facts.push({ k: String(k).trim(), v: String(v).trim() });
       return { id: e.id };
     },
+    'entities.takeBackFact'(ownerId, cardId, fact) {
+      const e = entsOf(ownerId).find((x) => x.id === cardId);
+      const { facts, left } = withoutFact(e?.facts, fact);
+      if (left) return left;
+      e.facts = facts;
+      return 'restored';
+    },
+    'capture.takeBack'(userId, itemId) {
+      const was = written.get(itemId);
+      const ep = was?.item.user_id === userId ? mem.listEpisodes(userId, { limit: Infinity, includeExcluded: true, includeSuperseded: true }).find((x) => x.id === was.episodeId) : null;
+      if (!ep) return 'gone';
+      if (episodeTouched(ep, was.item)) return 'changed';
+      mem.removeEpisode(userId, ep.id);
+      emit('memory.ai_scope_narrowed', { user_id: userId, reason: 'memory_deleted' });
+      return 'restored';
+    },
     'entities.touch'(userId, id, ts = now()) { const e = entsOf(userId).find((x) => x.id === id); if (!e) return null; e.last_interaction = ts; e.interaction_count = (e.interaction_count || 0) + 1; return e; },
     // ── 条目、状态、八维（假实现不存旧条目与 ECS，回空）──
     'items.list': () => [],
@@ -644,6 +803,18 @@ export function createFake(host = {}) {
     // ── 情节、画像、工作记忆、身份、测评 ──
     'episodes.count': (userId, opts = {}) => mem.countEpisodes(userId, opts),
     'episodes.list': (userId, opts = {}) => mem.listEpisodes(userId, opts),
+    'episodes.sameDay': (userId, episodeId) => sameDayOf(mem.listEpisodes(userId, { limit: Infinity, includeExcluded: true, includeSuperseded: true }), episodeId, { timezone: accountTimezone(settings(userId)) }),
+    'pointed.read': createPointed({
+      // 关没关：真引擎问 src/memory/source-store.mjs 的 closedToAi，这里照着写一份
+      sources: { ...impl, closedToAi: (meta) => (impl.isCodingSessionSource(meta) ? 'coding' : STATIC_OPS['privacy.mayProcessWithAI'](meta) ? null : meta.privacy_level === 'sensitive' ? 'sensitive' : 'off') },
+      // 假实现没有笔记的账：要一条归纳出来的，种的时候带 origin_mindmap_id
+      notes: { getNote: (userId, id) => notes.get(`${userId}/${id}`) ?? null, noteExpired: (n) => Boolean(n.valid_until) && Date.parse(n.valid_until) < Date.now(), listEvents: () => [] },
+      // 真引擎按意思和字面打分；这里按空行切，有他话里任意两个连着的字就算对上
+      searchOne: async (userId, sourceId, { q, limit }) => impl.readText(userId, sourceId).split(/\n{2,}/).map((text, i) => ({ i, text }))
+        .filter((c) => [...q].some((_, i) => i + 2 <= q.length && c.text.includes(q.slice(i, i + 2)))).slice(0, limit),
+      listEpisodes: (userId) => mem.listEpisodes(userId, { limit: Infinity, includeExcluded: true, includeSuperseded: true }),
+      timezoneOf: (userId) => accountTimezone(settings(userId)),
+    }),
     'profile.get': (userId) => mem.getProfile(userId),
     'profile.update': (userId, patch = {}) => mem.updateProfile(userId, patch),
     'reads.working': (userId) => mem.getWorkingMemory(userId),
@@ -738,25 +909,29 @@ export function createFake(host = {}) {
     else if (FAKE_CONSTS[op.legacy] !== undefined) api[name] = FAKE_CONSTS[op.legacy];
     else if (op.kind === 'function' || op.kind === 'class') api[name] = () => { throw new MemoryError(ERRORS.NOT_IN_FAKE, `@gedo/memory fake: ${name} (${op.legacy}) is not in the fake yet — add it to contract/fake.mjs with a case in test/contract-suite.mjs`); };
   }
+  // 一条决定落进档案（decisions.add 与种子入口共用；真引擎那边是 memory-file.service saveDecision）
+  function addDecisionRow(userId, input) {
+    const life = (mem.getProfile(userId).semantic_memory.life ??= {});
+    const row = { id: newId('dec'), question: '', alternatives: [], decided_at: null, dimensions: [], leads_to: [], episode_ids: [], source: 'user', ...input,
+      decided_at: typeof input.decided_at === 'string' ? { value: input.decided_at, precision: { 4: 'year', 7: 'month' }[input.decided_at.length] ?? 'day' } : (input.decided_at ?? null) };
+    (life.decisions ??= []).push(row);
+    return row;
+  }
   // 测试用的种子入口（不是契约的一部分，不可枚举）：上层模块的测试要先有人物卡才能测接收门
   Object.defineProperty(api, '__seed', { enumerable: false, value: Object.freeze({
     entity(userId, e) { const row = { id: e.id ?? newId('ent'), user_id: userId, type: 'person', aliases: [], ...e }; entsOf(userId).push(row); return row; },
     inviteToken(userId, id) { const e = entsOf(userId).find((x) => x.id === id); if (!e) return null; e.invite_token = newId('inv'); return e.invite_token; },
     // 给世界的读口的用例要的原始行（真引擎那边用引擎自己的写入函数种，见 test/contract.real.test.mjs）
     episode(userId, { type = 'key_event', contentRaw = '', tags = [], dimensions = [], entityIds = [], lifeEvent = null, eventTime = null, authority = null, status, tier, aiExcluded = false, createdAt, annotations = null } = {}) {
-      return mem.addEpisode(userId, { type, content_raw: contentRaw, tags, dimensions, entity_ids: entityIds, life_event: lifeEvent, event_time: eventTime, authority, status, tier, ai_excluded: aiExcluded, created_at: createdAt, ...(annotations?.subject ? { subject: annotations.subject } : {}), ...(['single', 'batch'].includes(annotations?.confirmed_via) ? { confirmed_via: annotations.confirmed_via } : {}) });
+      return mem.addEpisode(userId, { type, content_raw: contentRaw, tags, dimensions, entity_ids: entityIds, life_event: lifeEvent, event_time: eventTime, nature: annotations?.nature ?? null, authority, status, tier, ai_excluded: aiExcluded, created_at: createdAt, ...(annotations?.subject ? { subject: annotations.subject } : {}), ...(annotations?.place ? { place: annotations.place } : {}), ...(['single', 'batch'].includes(annotations?.confirmed_via) ? { confirmed_via: annotations.confirmed_via } : {}) });
     },
+    note(userId, n = {}) { const row = { id: newId('kn'), type: 'fact', title: '', body: '', valid_until: null, status: 'active', ...n }; notes.set(`${userId}/${row.id}`, row); return row; },
     dimensionAssessment(userId, assessment) { dimAssessments.set(userId, assessment); return assessment; },
-    // 一条你确认过的决定（真引擎那边是 memory-file.service saveDecision）
-    decision(userId, input) {
-      const life = (mem.getProfile(userId).semantic_memory.life ??= {});
-      const row = { id: newId('dec'), question: '', alternatives: [], decided_at: null, dimensions: [], leads_to: [], episode_ids: [], source: 'user', ...input,
-        decided_at: typeof input.decided_at === 'string' ? { value: input.decided_at, precision: input.decided_at.length > 4 ? 'month' : 'year' } : (input.decided_at ?? null) };
-      (life.decisions ??= []).push(row);
-      return row;
-    },
+    decision: addDecisionRow,
     // 计划闭合（11-26；真引擎那边是 memory-file.service setEpisodeFlag 的 plan_outcome）：只记做没做
     planOutcome(userId, id, outcome) { return mem.setEpisodeFlag(userId, id, { plan_outcome: outcome }); },
+    // 改过正文：旧的那版退下、指到新的那版（真引擎那边是 supersede.mjs applySupersede）
+    superseded(userId, id, byId) { return mem.setEpisodeFlag(userId, id, { status: 'superseded', superseded_by: byId }); },
     // 判好的证据（G10；真引擎那边是 memory-file.service setEpisodeReasons）：rows [{ id, reasons, reasons_at }]
     reasons(userId, rows = []) {
       let n = 0;
@@ -771,6 +946,8 @@ export function createFake(host = {}) {
       return n;
     },
     identity(userId, version) { identities.set(userId, version); return version; },
+    // 一条一条收 / 不要（12-24；真引擎那边是 inbox.service decideInboxBatch）
+    decide: decideCaps,
     period(userId, input) {
       const p = mem.getProfile(userId);
       const life = (p.semantic_memory.life ??= {});
